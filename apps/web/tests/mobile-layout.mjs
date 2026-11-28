@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 
 export const phones = [{ width: 320, height: 568 }, { width: 390, height: 844 }];
 
+function labelFits(el) {
+  const text = document.createRange();
+  text.selectNodeContents(el.lastChild);
+  const glyphs = text.getBoundingClientRect();
+  const label = el.getBoundingClientRect();
+  const target = el.closest("a, button").getBoundingClientRect();
+  return text.getClientRects().length === 1
+    && glyphs.left >= Math.max(label.left, target.left) - .5
+    && glyphs.right <= Math.min(label.right, target.right) + .5;
+}
+
+async function checkTaskTabLabels(views) {
+  for (const tab of await views.getByRole("button").all()) {
+    assert.ok(await tab.evaluate(labelFits), `${await tab.textContent()} fits inside its button on one line.`);
+  }
+}
+
 // Measure before clicking. Playwright's click would scroll an offscreen target into view.
 export async function checkBottomAction(page, control, { right = false } = {}) {
   await control.waitFor();
@@ -28,27 +45,27 @@ export async function checkSuiteNavigation(page, appName, bottomInset = 0) {
   const { width, height } = page.viewportSize();
   const bar = await suite.boundingBox();
   assert.ok(bar && Math.abs(bar.y + bar.height - height) <= 1, "Suite bar touches the bottom edge.");
-  let end = 0;
+  const bounds = [];
   for (const control of controls) {
     const box = await control.boundingBox();
-    assert.ok(box && box.width >= 44 && box.height >= 44 && box.x >= end - 1,
-      `${await control.getAttribute("class")} at ${JSON.stringify(box)}, previous right edge ${end}, viewport ${width}×${height}`);
+    assert.ok(box && box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width + 1,
+      `${await control.getAttribute("class")} at ${JSON.stringify(box)}, viewport ${width}×${height}`);
+    for (const earlier of bounds) {
+      assert.ok(box.x >= earlier.x + earlier.width - 1 || box.y >= earlier.y + earlier.height - 1
+        || box.y + box.height <= earlier.y + 1, "Navigation controls are separate and ordered within each row.");
+    }
     assert.ok(box.y >= bar.y && box.y + box.height <= height - bottomInset);
     assert.ok(await control.evaluate(el => {
       const r = el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }));
-    end = box.x + box.width;
+    bounds.push(box);
   }
   assert.ok(await apps.locator("svg").first().isVisible(), "Apps shows the four-block launcher.");
   assert.ok(await home.locator("svg").isVisible(), "Home has a visible icon.");
   const label = current ? current.getByText(appName, { exact: true }) : apps.getByText("Apps", { exact: true });
-  assert.ok(await label.isVisible() && await label.evaluate(el => {
-    const text = document.createRange();
-    text.selectNodeContents(el);
-    return text.getClientRects().length === 1 && el.clientWidth >= el.scrollWidth
-      && el.offsetWidth <= el.parentElement.clientWidth;
-  }), "The switcher label fits on one line.");
+  assert.ok(await label.isVisible() && await label.evaluate(labelFits), "The switcher label fits inside its control on one line.");
+  assert.ok(await label.evaluate(el => Number(getComputedStyle(el).fontWeight) <= 500), "The switcher uses regular or medium-weight text.");
   const center = bar.x + bar.width / 2;
   const centered = await (current ? label : apps).boundingBox();
   assert.ok(Math.abs(centered.x + centered.width / 2 - center) <= 1, "The app name or standalone launcher is centered.");
@@ -57,7 +74,8 @@ export async function checkSuiteNavigation(page, appName, bottomInset = 0) {
     assert.ok((await apps.boundingBox()).x >= center, "Apps is on the right of the app name.");
     assert.equal(await current.evaluate(el => getComputedStyle(el).textDecorationLine), "none");
   }
-  assert.ok((await account.boundingBox()).x < width * .1 && end > width * .9 && end <= width);
+  const last = bounds.at(-1);
+  assert.ok(bounds[0].x < width * .1 && last.x + last.width > width * .9);
 }
 
 export async function checkTaskActions(page) {
@@ -121,13 +139,7 @@ export async function checkTaskActions(page) {
       const enlarged = await page.addStyleTag({ content: ":root { font-size: 200%; }" });
       try {
         await views.getByRole("button", { name: "Browse" }).tap();
-        for (const tab of await views.getByRole("button").all()) {
-          assert.ok(await tab.evaluate(el => {
-            const label = document.createRange();
-            label.selectNodeContents(el.lastChild);
-            return label.getClientRects().length === 1 && el.clientWidth >= el.scrollWidth;
-          }), "Each enlarged tab label fits on one line.");
-        }
+        await checkTaskTabLabels(views);
         await checkSuiteNavigation(page, "Tasks");
         const apps = suite.getByRole("button", { name: "Apps", exact: true });
         await apps.tap();
@@ -143,5 +155,12 @@ export async function checkTaskActions(page) {
       await page.getByRole("heading", { name: "Household" }).waitFor();
       await views.getByRole("button", { name: "Today" }).click();
     }
+    await page.setViewportSize({ width: 402, height: 874 });
+    const enlarged = await page.addStyleTag({ content: ":root { font-size: 150%; }" });
+    try {
+      await views.getByRole("button", { name: "Upcoming" }).tap();
+      await checkTaskTabLabels(views);
+      await views.getByRole("button", { name: "Today" }).tap();
+    } finally { await enlarged.evaluate(el => el.remove()); }
   } finally { if (original) await page.setViewportSize(original); }
 }
