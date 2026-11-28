@@ -14,7 +14,8 @@ test("Tasks account and write contract", async t => {
   t.after(() => db.close());
   await db.exec(`
     create role authenticated; create role anon; create role service_role; create role supabase_auth_admin; create role neckardt_apps_oauth;
-    create schema auth; create table auth.users (id uuid primary key);
+    create schema auth; create table auth.users (id uuid primary key, is_anonymous boolean not null default false);
+    grant usage on schema auth to authenticated;
     create function auth.uid() returns uuid language sql stable as $$
       select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
     $$;
@@ -29,7 +30,7 @@ test("Tasks account and write contract", async t => {
   }
 
   const [a, b, outsider] = [randomUUID(), randomUUID(), randomUUID()];
-  await db.query("insert into auth.users values ($1),($2),($3)", [a,b,outsider]);
+  await db.query("insert into auth.users(id) values ($1),($2),($3)", [a,b,outsider]);
   const asUser = (who, sql, params = [], claims = {}) => db.transaction(async tx => {
     await tx.exec("set local role authenticated");
     await tx.query("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({
@@ -64,7 +65,38 @@ test("Tasks account and write contract", async t => {
     "select public.tasks_change($1,$2,$3,$4,$5) as receipt", [who,task,version,action,JSON.stringify(data)]))[0].receipt;
   const undo = (who, receipt) => asUser(who, "select public.tasks_undo($1,$2)", [who,receipt]);
 
-  await t.test("completed tasks and history respect enrollment, and tracking starts at rollout", async () => {
+  await t.test("ordinary accounts get one private list and deck without Household membership", async () => {
+    const newUser = randomUUID(), guest = randomUUID();
+    await db.query("insert into auth.users(id) values ($1)",[newUser]);
+    await db.query("insert into auth.users(id,is_anonymous) values ($1,true)",[guest]);
+    const deck = async id => (await db.query("select owner_id from flashcards_private.app_owner where owner_id=$1",[id])).rows;
+    assert.deepEqual(await deck(guest),[]);
+    for (const user of [outsider,newUser]) {
+      assert.equal((await deck(user)).length,1);
+      const {lists} = await read(user);
+      assert.deepEqual(lists.map(l=>l.kind),["private"]);
+      const task = await create(user,lists[0].id,fields("Personal"));
+      assert.equal((await get(user,task)).title,"Personal");
+      await assert.rejects(create(user,shared,fields("Household")),denied);
+      await assert.rejects(history(user,legacy),denied);
+      await complete(user,task,1);
+    }
+    await db.query("update auth.users set is_anonymous=false where id=$1",[newUser]);
+    assert.equal((await read(newUser)).lists.length,1);
+    await db.query("update auth.users set is_anonymous=false where id=$1",[guest]);
+    assert.equal((await deck(guest)).length,1);
+    for (const sql of ["select * from public.recall_round_preview()", "select * from public.recall_browse_cards()",
+      "select * from public.recall_latest_round()","select * from public.demo_flashcards_due()"]) {
+      await asUser(guest,sql);
+      for (const claims of [{is_anonymous:true},{client_id:randomUUID()}]) {
+        await assert.rejects(asUser(guest,sql,[],claims),denied);
+      }
+    }
+    await db.query("delete from auth.users where id=$1",[guest]);
+    assert.deepEqual(await deck(guest),[]);
+  });
+
+  await t.test("completed tasks and history respect list membership, and tracking starts at rollout", async () => {
     assert.deepEqual(await history(b, legacy), []);
     assert.equal((await closed(b))[0].task_id, legacy);
     const task = await create(a, privateA, fields("Private activity"));

@@ -16,7 +16,7 @@ export async function bootstrap(db) {
   await db.exec(`
     create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
     create schema auth;
-    create table auth.users (id uuid primary key);
+    create table auth.users (id uuid primary key, is_anonymous boolean not null default false);
     create function auth.uid() returns uuid stable language sql as $$
       select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
     $$;
@@ -63,7 +63,6 @@ async function rpc(db, owner, name, args = {}) {
 async function seed(db, cueDue) {
   const owner = randomUUID(), cue = randomUUID(), action = randomUUID();
   await db.query("insert into auth.users values($1)", [owner]);
-  await db.query("insert into flashcards_private.app_owner(owner_id) values($1)", [owner]);
   await db.query(`insert into flashcards_private.cards (owner_id,id,kind,front,back,due_at)
     values ($1,$2,'habit-recall','What follows the cue?','Practice the habit.',
       now() + case when $3::boolean then interval '-1 day' else interval '1 day' end)`, [owner, cue, cueDue]);

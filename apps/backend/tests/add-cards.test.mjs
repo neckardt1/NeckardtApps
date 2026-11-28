@@ -9,7 +9,7 @@ test("approved batches are atomic, owner-scoped and replayable against the migra
   const db = new PGlite();
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role;
-      create role supabase_auth_admin; create schema auth; create table auth.users(id uuid primary key);
+      create role supabase_auth_admin; create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
       create function auth.uid() returns uuid stable language sql as $$select null::uuid$$;
       grant usage on schema auth to anon, authenticated, service_role;`);
     const dir = new URL("../supabase/migrations/", import.meta.url);
@@ -17,7 +17,6 @@ test("approved batches are atomic, owner-scoped and replayable against the migra
       await db.exec(await readFile(new URL(name, dir), "utf8"));
     const owner = randomUUID(), other = randomUUID();
     await db.query("insert into auth.users values ($1),($2)", [owner, other]);
-    await db.query("insert into flashcards_private.app_owner values ($1),($2)", [owner, other]);
     const card = front => ({ id: randomUUID(), front, back: "It's **this**.\n\n[Link](https://example.org/)" });
     const fact = { kind: "fact", card: card("Fact?") };
     const habit = { kind: "habit", cue: card("Evening cue?"), action: card("Did I do it?") };

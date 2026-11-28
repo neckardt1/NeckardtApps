@@ -3,12 +3,11 @@
 The app lives at `/recall/`. Postgres stores review rounds and responses.
 The [shared shell](../../shell/) owns navigation and sign-in.
 
-## Deck enrollment
+## Private decks
 
-A database administrator enrolls an existing Supabase Auth user by inserting
-their UUID into `flashcards_private.app_owner(owner_id)`. Each enrolled user
-gets one private deck. Set `cards.owner_id` to that user's UUID and let
-`cards.id` generate a new UUID for each card.
+Each non-anonymous account gets an empty private deck automatically.
+Cards and review history belong to that account. When adding cards, use the
+intended account's UUID for `cards.owner_id`.
 
 ## Paired habits
 
@@ -23,7 +22,7 @@ cards. Card text alone does not identify which two cards belong together.
 
 The deck administrator supplies one UUID per real occurrence. Reuse that ID on retry.
 To enter a check-in, bind the following SQL parameters.
-`$1` is the occasion UUID, `$2` the enrolled owner, `$3` the action card and `$4` the time of
+`$1` is the occasion UUID, `$2` the deck owner, `$3` the action card and `$4` the time of
 the occasion. Set `$5` to the last time an answer would still describe that occasion.
 
 ```sql

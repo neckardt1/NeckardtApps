@@ -17,32 +17,34 @@ the account profile, including email, to the OAuth client, even for `openid` alo
 1. In Supabase **Authentication → OAuth Apps**, manually create a public client with token
    endpoint authentication `none` and the integration's single exact HTTPS callback.
 2. Add one row in `neckardt_mcp.clients` using the public client ID, display name and identical
-   callback. For an owner-only pilot, use an inner join on the intended verified Auth user so that
-   an unresolved owner produces zero rows. Verify exactly one inserted row. This parameterized
-   statement shows the four operator inputs in order.
+   callback. A shared integration uses a null `owner_id`. Register the two app offers once
+   for that recipient so any regular account can choose them after connecting. For example,
+   bind the verified public client ID, display name and exact callback to this statement.
 
    ```sql
-   insert into neckardt_mcp.clients (client_id, display_name, callback_url, owner_id)
-   select c.id, $2, c.redirect_uris, u.id
-   from auth.oauth_clients c
-   join auth.users u on u.id = $4 and u.email_confirmed_at is not null and not u.is_anonymous
-   where c.id = $1 and c.redirect_uris = $3 and c.deleted_at is null
-     and c.registration_type = 'manual' and c.client_type = 'public' and c.token_endpoint_auth_method = 'none'
-   returning client_id, display_name;
+   with registered as (
+     insert into neckardt_mcp.clients (client_id, display_name, callback_url)
+     select c.id, $2, c.redirect_uris from auth.oauth_clients c
+     where c.id = $1 and c.redirect_uris = $3 and c.deleted_at is null
+       and c.registration_type = 'manual' and c.client_type = 'public' and c.token_endpoint_auth_method = 'none'
+     returning client_id
+   )
+   insert into neckardt_mcp.account_apps(client_id, app)
+     select client_id, app from registered cross join (values ('habit_cards'), ('tasks')) offered(app)
+     returning client_id, app;
    ```
 
-   Defaults allow `openid` and the Habit Practice link. A null `owner_id` explicitly enables all
-   signed-in, non-anonymous users. `scopes` sets the exact expanded bundle a client may request in
-   addition to plain `openid`. The ChatGPT row allows `openid email offline_access` and enables
-   `subscriptions` for the existing Dot completion events. The event transport accepts its existing
-   verified delivery destination. Permission changes affect subsequent token issues and refreshes.
-   For data access on an existing registration, offer the app scope in `neckardt_mcp.account_apps`
-   for the verified user and client (`habit_cards` or `tasks`). The signed-in user opens **Manage
-   connections**, reviews the recipient and scopes, and selects **Allow app access** for that session.
-   Supabase's existing grant and callback stay in place. A refreshed token for that session can use
-   deployed tools in the approved scopes. Disconnecting the native grant ends that access. Removing
-   the account's app offer also revokes it. Existing narrow, registration-level tool grants retain
-   their original limits.
+   Verify the returned ID and offers. Select the apps authorized for that integration.
+   An owner-bound client or an offer with a specific `owner_id` retains its account scope.
+   `scopes` sets the exact expanded identity bundle the client may request in addition to
+   `openid`. ChatGPT also supports `openid email offline_access` and its existing Dot event
+   destination. Muse uses `openid` and the Habit Practice link.
+
+   After approving the native OAuth connection, the user opens **Account → Manage connections**,
+   reviews the recipient and apps, and chooses **Allow app access** for the intended session.
+   A refreshed token for that session can use the approved data tools. Disconnecting the native
+   grant or removing the underlying offer revokes its session receipts. Existing narrow,
+   registration-level grants retain their original limits.
 3. Give the integration its public ID and the suite resource URL. Start **Connect** in the
    integration so it creates the PKCE verifier and state. New clients using existing capabilities
    need no Pages rebuild, Edge deployment or client-specific environment variables.
