@@ -99,7 +99,7 @@ async function mount(page: 'launcher' | 'recall', auth: SessionApi, api: RecallA
   window.history.replaceState(null, '', `${base}${page === 'recall' ? 'recall/' : 'apps/'}`);
   root = createRoot(host);
   await act(async () => root!.render(<StrictMode>
-    <BrowserRouter basename={base}><SiteRoot api={auth} practice={<PracticeDeck api={api} />} /></BrowserRouter>
+    <BrowserRouter basename={base}><SiteRoot api={auth} practice={<PracticeDeck api={api} daily={{suite: () => {}, skip: () => {}}} />} /></BrowserRouter>
   </StrictMode>));
 }
 async function follow(page: 'launcher' | 'recall', base = '/') {

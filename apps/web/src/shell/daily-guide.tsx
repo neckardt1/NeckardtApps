@@ -55,7 +55,7 @@ export function useDailyGuide() {
     error: failed && failed === scope ? "Couldn’t save today’s progress on this device. Try again." : null,
     pick() { if (mark("started")) void navigate(`/tasks/?plan=${day}`); },
     done() { mark("planned"); },
-    dismiss() { mark("dismissed"); },
+    dismiss() { return mark("dismissed"); },
   };
 }
 

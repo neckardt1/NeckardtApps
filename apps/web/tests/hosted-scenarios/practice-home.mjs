@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { resetRound } from "../hosted-worker.mjs";
+import { resetRound, startButton } from "../hosted-worker.mjs";
 import { checkSuiteNavigation, checkBottomAction, phones } from "../mobile-layout.mjs";
 
 export default async function practiceHome(worker) {
@@ -10,17 +10,24 @@ export default async function practiceHome(worker) {
   const original = page.viewportSize();
   const opens = [];
   const opening = request => {
-    if (new URL(request.url()).pathname.endsWith("/rpc/recall_open_round")) opens.push(request);
+    if (/\/rpc\/recall_(open_round|start_study_set)$/.test(new URL(request.url()).pathname)) opens.push(request);
   };
   page.on("request", opening);
   try {
     await resetRound(worker);
     await page.goto(origin + "/recall/");
+    await startButton(page).waitFor();
+    const combined=await page.getByRole("heading",{name:"Overall progress"}).isVisible();
     for (const size of phones) {
       await page.setViewportSize(size);
       await checkSuiteNavigation(page, "Habits");
-      await checkBottomAction(page, button("Start round"), { right: true });
-      await checkBottomAction(page, button("Browse all cards"));
+      if (combined) {
+        assert(await startButton(page).isVisible());
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      } else {
+        await checkBottomAction(page, startButton(page), {right:true});
+        await checkBottomAction(page, button("Browse all cards"));
+      }
     }
     await button("Browse all cards").click();
     await page.getByLabel("Search cards").fill("no-such-fixture");
@@ -34,32 +41,35 @@ export default async function practiceHome(worker) {
     }
     await home.focus();
     await page.keyboard.press("Enter");
-    await button("Start round").waitFor();
+    await startButton(page).waitFor();
     assert(await page.locator("main").evaluate(el => el === document.activeElement));
     await page.goBack();
     await page.getByLabel("Search cards").waitFor();
     await page.goForward();
-    await button("Start round").waitFor();
+    await startButton(page).waitFor();
     assert.equal(opens.length, 0);
-    await button("Start round").click();
+    await startButton(page).click();
     await checkBottomAction(page, button("Reveal answer"), { right: true });
     await button("Reveal answer").click();
     await page.getByRole("button", { name: "Good", exact: true }).waitFor();
     await home.click();
-    await button("Continue round").waitFor();
+    await button(combined?"Resume":"Continue round").waitFor();
     await page.reload();
-    const resume = button("Continue round");
+    const resume = button(combined?"Resume":"Continue round");
     for (const size of phones) {
       await page.setViewportSize(size);
-      await checkBottomAction(page, resume, { right: true });
+      if (combined) { await resume.scrollIntoViewIfNeeded(); assert(await resume.isEnabled()); }
+      else await checkBottomAction(page, resume, { right: true });
     }
     const largerText = await page.addStyleTag({ content: ":root { font-size: 200%; }" });
     for (const size of phones) {
       await page.setViewportSize(size);
-      await checkBottomAction(page, resume, { right: true });
+      if (combined) { await resume.scrollIntoViewIfNeeded(); assert(await resume.isEnabled()); }
+      else await checkBottomAction(page, resume, { right: true });
       const browse = await button("Browse all cards").boundingBox();
       const round = await resume.boundingBox();
-      assert.ok(browse.y >= 0 && browse.y + browse.height <= round.y);
+      if (combined) assert.ok(round.y+round.height<=browse.y);
+      else assert.ok(browse.y >= 0 && browse.y + browse.height <= round.y);
       const lines = await resume.evaluate(el => {
         const label = document.createRange();
         label.selectNodeContents(el);
@@ -78,9 +88,10 @@ export default async function practiceHome(worker) {
     await button("Good").click();
     await page.getByRole("heading", { name: "Saved." }).waitFor();
     await home.click();
-    await page.getByText("No cards due right now.").waitFor();
+    await (combined ? button("No prompts available") : page.getByText("No cards due right now.")).waitFor();
     await page.goBack();
-    await page.getByText("No cards due right now.").waitFor();
+    if (combined) await page.getByRole("heading",{name:"Saved."}).waitFor();
+    else await page.getByText("No cards due right now.").waitFor();
   } finally {
     page.off("request", opening);
     if (original) await page.setViewportSize(original);

@@ -4,6 +4,8 @@ import { useSiteSession } from '../../shell/session.tsx';
 import { useAppHomeBusy } from '../../shell/app-navigation';
 import { FormattedText } from './FormattedText.tsx';
 
+import { CardCategories } from './CardCategories';
+
 const kinds: Record<string, string> = {
   fact: 'Fact', 'habit-recall': 'Habit recall', 'habit-action': 'Habit action',
   reflection: 'Reflection', unsupported: 'Unsupported'
@@ -25,7 +27,7 @@ function timing(card: CatalogCard, cue: CatalogCard | undefined) {
   return card.check_in_available ? 'Check-in ready' : 'Outside scheduled recall';
 }
 
-export function CardBrowser({ api }: { api: RecallApi }) {
+export function CardBrowser({ api, editCategories = false }: { api: RecallApi; editCategories?: boolean }) {
   const { isCurrent } = useSiteSession();
   const [cards, setCards] = useState<CatalogCard[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -149,6 +151,7 @@ export function CardBrowser({ api }: { api: RecallApi }) {
           {partner && <p className="status">Paired {cue ? 'cue' : 'action'} · {partner.front} ({partner.active ? 'active' : 'paused'}). {cue
             ? 'This action needs an active cue and an eligible occasion.'
             : 'Pausing this cue holds the action’s check-ins.'}</p>}
+          {editCategories && api.study && <CardCategories api={api.study} id={card.card_id} />}
           <div className="card-actions">
             {!selecting && <button className="text-button" disabled={busy} onClick={() => void change([card], !card.active)}>{card.active ? 'Pause card' : 'Resume card'}</button>}
             {partner && <button className="text-button" disabled={busy} onClick={() => {

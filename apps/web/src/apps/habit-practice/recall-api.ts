@@ -2,6 +2,8 @@ import { getSiteClient } from "../../shell/site-client";
 import { type PublicSupabaseConfig } from "../../shell/browser-auth.mts";
 import { grades, type DueCard, type Grade, type ReviewEvent } from "./review-session.ts";
 
+import { isStudyHome, type StudyApi } from "./study-data";
+
 export const actionOutcomes = ["yes", "no", "no_opportunity", "skip"] as const;
 export type ActionOutcome = typeof actionOutcomes[number];
 export interface Opportunity {
@@ -27,6 +29,7 @@ export interface CatalogCard {
   cue_card_id: string | null; check_in_available: boolean;
 }
 export interface RecallApi {
+  study?: StudyApi;
   browse?(signal: AbortSignal, isCurrent: () => boolean): Promise<CatalogCard[]>;
   roundPreview?(): Promise<RoundPreview>;
   setCardsActive?(ids: string[], active: boolean): Promise<void>;
@@ -55,9 +58,10 @@ export interface RoundItem {
   paired_action: boolean;
 }
 export interface RoundApi {
+  read?(id: string, owner: string): Promise<RoundItem[]>;
   latest(): Promise<RoundItem[]>;
   open(id: string, reviewLimit?: number): Promise<RoundItem[]>;
-  finish(id: string): Promise<RoundItem[]>;
+  finish(id: string, owner?: string): Promise<RoundItem[]>;
 }
 
 export class RecallApiError extends Error {
@@ -108,6 +112,7 @@ function isRoundItem(value: unknown): value is RoundItem {
   if (action ? (typeof value.opportunity_id !== "string" || !(value.back === null || typeof value.back === "string"))
     : (value.item_kind !== "review" || value.opportunity_id !== null || typeof value.back !== "string")) return false;
   if (value.answer === null) return value.answered_at === null && value.finished_at === null;
+  if (value.answer === "released") return timestamp(value.finished_at) && value.answered_at === null;
   if (value.answer === "superseded") return true;
   const answers: readonly string[] = action ? actionOutcomes : grades;
   return typeof value.answer === "string" && answers.includes(value.answer) && timestamp(value.answered_at);
@@ -116,7 +121,7 @@ function isRoundItem(value: unknown): value is RoundItem {
 // The RPC returns a row per immutable item, with current receipt and completion state.
 type WireRoundItem = Omit<RoundItem, "item_kind"> & { item_kind: string };
 function readManifest(result: { data: WireRoundItem[] | null; error: { code: string; message?: string } | null },
-  rpc: "recall_latest_round" | "recall_open_round" | "recall_finish_round"): RoundItem[] {
+  rpc: "recall_study_manifest" | "recall_latest_round" | "recall_open_round" | "recall_finish_round"): RoundItem[] {
   if (result.error) {
     const { code, message } = result.error;
     // 42883 can also originate from a broken dependency *inside* a deployed RPC.
@@ -155,6 +160,33 @@ export function makeRecallApi(config: PublicSupabaseConfig): RecallApi {
 
   return {
     origin: config.url,
+    study: {
+      async home(owner, labels, signal) {
+        const { data, error } = await client.rpc("recall_study_home", { p_owner:owner, ...(labels === null ? {} : { p_labels:labels }) }).abortSignal(signal);
+        // Pages and the database ship independently. Only a missing endpoint selects the old landing page.
+        if (error?.code === "PGRST202") return null;
+        if (error || !isStudyHome(data)) throw new Error("Could not load Habits home.");
+        return data;
+      },
+      async start(owner, id, labels, size, guided) {
+        const { data, error } = await client.rpc("recall_start_study_set", {
+          p_owner: owner, p_id: id, p_size: size, p_guided: guided, ...(labels === null ? {} : {p_labels: labels})
+        });
+        if (error || (data !== null && typeof data !== "string")) throw new Error("Could not confirm the study set.");
+        return data;
+      },
+      async release(owner, id) {
+        const {data,error} = await client.rpc("recall_release_study_set",{p_owner:owner,p_id:id});
+        if (error || data !== id) throw new Error("Could not confirm the end of the set.");
+      },
+      async categories(owner, id, labels, expected) {
+        const { data, error } = await client.rpc("recall_card_categories", {p_owner:owner, p_id:id, ...(labels ? {p_labels:labels,p_expected:expected} : {})});
+        if (error?.code === "PT409") throw new Error("The categories changed. Cancel and reopen the editor to see the saved names.");
+        if (error?.code === "22023") throw new Error("Use up to 16 names of 1–64 characters. Leave the field empty for Uncategorized.");
+        if (error || !Array.isArray(data) || !data.every(label => typeof label === "string")) throw new Error("Could not confirm card categories.");
+        return data;
+      }
+    },
     async browse(signal, isCurrent) {
       const cards: CatalogCard[] = [];
       let after: string | undefined;
@@ -193,12 +225,17 @@ export function makeRecallApi(config: PublicSupabaseConfig): RecallApi {
       return minutes as ReviewIntervals;
     },
     rounds: {
+      async read(id, owner) {
+        const rows = readManifest(await client.rpc("recall_study_manifest", {p_owner:owner,p_id:id}), "recall_study_manifest");
+        if (rows[0]?.round_id !== id) throw new Error("Saved set unavailable.");
+        return rows;
+      },
       async latest() { return readManifest(await client.rpc("recall_latest_round"), "recall_latest_round"); },
       async open(id, reviewLimit = defaultReviewLimit) {
         return readManifest(await client.rpc("recall_open_round", { p_round_id: id, p_review_limit: reviewLimit }), "recall_open_round");
       },
-      async finish(id) {
-        const rows = readManifest(await client.rpc("recall_finish_round", { p_round_id: id }), "recall_finish_round");
+      async finish(id, owner) {
+        const rows = readManifest(await client.rpc("recall_finish_round", owner ? {p_owner:owner,p_round_id:id} : {p_round_id:id}), "recall_finish_round");
         if (!rows[0]?.finished_at || rows[0].round_id !== id) throw new Error("Unconfirmed round completion");
         return rows;
       }

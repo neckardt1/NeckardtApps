@@ -6,13 +6,15 @@ import { chromium } from "playwright-core";
 import * as fsrs from "ts-fsrs";
 import { gradeHandler, schedulerFor } from "../../backend/supabase/functions/recall-grade/grade.ts";
 
+import { checkStudyDesk } from "./study-desk-browser.mjs";
 import { checkNewCardIntervals } from "./hosted-scenarios/review-intervals.mjs";
 
 const migrations = new URL("../../backend/supabase/migrations/", import.meta.url);
-const userRpcs = new Set(["recall_latest_round", "recall_open_round", "recall_finish_round",
+const studyRpcs = new Set(["recall_study_home","recall_start_study_set","recall_study_manifest","recall_card_categories","recall_release_study_set"]);
+const userRpcs = new Set([...studyRpcs,"recall_action_queue","recall_latest_round", "recall_open_round", "recall_finish_round",
   "recall_browse_cards", "recall_round_preview", "recall_set_cards_active", "recall_record_action", "recall_check_in", "recall_due", "recall_opportunities"]);
 
-export async function bootstrap(db) {
+export async function bootstrap(db, stopBefore) {
   await db.exec(`
     create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
     create schema auth;
@@ -31,13 +33,15 @@ export async function bootstrap(db) {
       begin insert into net.requests values(body); return 1; end $$;
   `);
   for (const file of (await readdir(migrations)).filter(f => f.endsWith(".sql")).sort()) {
+    if (file === stopBefore) break;
     await db.exec(await readFile(new URL(file, migrations), "utf8"));
   }
 }
 
 // Only the transport and sign-in are simulated. SQL roles, grants, transactions,
 // the grading handler, FSRS and the compiled UI all run their production code.
-async function rpc(db, owner, name, args = {}) {
+export async function rpc(db, owner, name, args = {}) {
+  if (studyRpcs.has(name)) args = {p_owner:owner,...args};
   const columns = Object.keys(args);
   assert(columns.every(k => /^p_[a-z_]+$/.test(k)));
   const signature = columns.map((c, i) => c + " => $" + (i + 1)).join(",");
@@ -135,6 +139,7 @@ export async function openBrowser(browser, origin, remote, db, owner, fault = {}
     try {
       const args = req.postDataJSON();
       if (url.pathname === "/functions/v1/recall-grade") {
+        if (fault.offlineGrade && args?.grade) return route.abort("failed");
         const response = await handler(new Request(req.url(), {
           method: "POST", headers: req.headers(), body: JSON.stringify(args)
         }));
@@ -149,8 +154,11 @@ export async function openBrowser(browser, origin, remote, db, owner, fault = {}
         return route.fulfill({ status: response.status, headers, contentType: "application/json", body: await response.text() });
       }
       const name = url.pathname.match(/^\/rest\/v1\/rpc\/([a-z_]+)$/)?.[1];
+      if (fault.legacyLanding && name === "recall_study_home")
+        return route.fulfill({status:404,headers,json:{code:"PGRST202",message:"Function not installed"}});
       assert(userRpcs.has(name), url.pathname);
-      const rows = await rpc(db, owner, name, args ?? {});
+      if (studyRpcs.has(name)) assert.equal(args?.p_owner,owner,'Bind requests to the owner shown in the browser.');
+      const rows = await rpc(db, fault.switchedOwner && name === "recall_start_study_set" ? fault.switchedOwner : owner, name, args ?? {});
       if (name === "recall_set_cards_active" && fault.loseActivityReceipt) {
         fault.loseActivityReceipt = false;
         return route.abort("failed");
@@ -161,7 +169,7 @@ export async function openBrowser(browser, origin, remote, db, owner, fault = {}
         fault.finished = args.p_round_id;
       }
       let result = rows;
-      if (name === "recall_record_action" || name === "recall_set_cards_active") result = rows[0][name];
+      if (["recall_record_action","recall_set_cards_active","recall_study_home","recall_start_study_set","recall_release_study_set","recall_card_categories"].includes(name)) result = rows[0][name];
       if (req.headers().accept?.includes("vnd.pgrst.object")) {
         assert.equal(rows.length, 1);
         result = rows[0];
@@ -187,7 +195,7 @@ async function checkDeckControls(db, browser, origin, remote) {
   await db.query(`insert into flashcards_private.cards(owner_id,kind,front,back,due_at) values
     ($1,'habit-action','No occasion yet','Later',now()),
     ($1,'fact','Future recall','Later',now()+interval '1 day')`, [owner]);
-  const { page, context } = await openBrowser(browser, origin, remote, db, owner, { loseActivityReceipt: true });
+  const { page, context } = await openBrowser(browser, origin, remote, db, owner, { legacyLanding: true, loseActivityReceipt: true });
   const click = label => page.getByRole("button", { name: label, exact: true }).click();
   const row = front => page.locator(".catalog-row").filter({ has: page.getByText(front, { exact: true }) });
   try {
@@ -235,7 +243,7 @@ async function checkDeckControls(db, browser, origin, remote) {
     assert.equal(await size.count(), 0);
     const manifest = await rpc(db, owner, "recall_latest_round");
     assert.equal(manifest.length, 11);
-    const second = await openBrowser(browser, origin, remote, db, owner);
+    const second = await openBrowser(browser, origin, remote, db, owner, {legacyLanding:true});
     try {
       await second.page.getByRole("button", { name: "Continue round" }).click();
       await second.page.getByRole("heading", { name: "Did you do it this time?" }).waitFor();
@@ -267,6 +275,8 @@ export async function checkPairedHabit(origin, remote) {
     await checkLateAnswer(db, true);
     browser = await chromium.launch(process.env.CHROME_BIN
       ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" });
+    await checkStudyDesk(db,browser,origin,remote);
+    // Keep a deployed-before-migration browser path under test as well.
     await checkDeckControls(db, browser, origin, remote);
     for (const outcome of ["Yes", "No", "No opportunity"]) {
       const checkRetry = outcome === "Yes";
@@ -290,10 +300,10 @@ export async function checkPairedHabit(origin, remote) {
           await page.getByRole("link", { name: "Habits home" }).click();
         }
         if (!checkRetry) {
-          await page.getByText("1 check-in · 0 recall cards", { exact: true }).waitFor();
+          await page.getByText("1 check-in", { exact: true }).waitFor();
           assert.equal(await page.getByLabel("Recall cards per round").count(), 0);
         }
-        await click("Start round");
+        await page.getByRole("button", {name:/^Start \d+-prompt set$/}).click();
         await click(outcome);
         if (checkRetry) {
           await click("Retry save");
@@ -354,7 +364,7 @@ export async function checkPairedHabit(origin, remote) {
         assert.equal(claim.review_count, 1);
         assert.equal(claim.action_count, 1);
         const second = await openBrowser(browser, origin, remote, db, owner);
-        await second.page.getByText("No cards due right now.").waitFor();
+        await second.page.getByRole("button",{name:"No prompts available"}).waitFor();
         assert.equal(await second.page.getByRole("button", { name: "Start round" }).count(), 0);
         await second.context.close();
         const other = await seed(db, false);

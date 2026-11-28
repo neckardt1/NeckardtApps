@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { grades, type Grade } from './review-session.ts';
 import { RecallApiError, type ActionEvent, type RecallApi } from './recall-api.ts';
-import { allAnswered, currentKey, makeDurableSession, type DurableSession, type Round } from './durable-session.ts';
+import { allAnswered, currentKey, makeDurableSession, verified, type DurableSession, type Round } from './durable-session.ts';
 import { useSiteSession } from '../../shell/session.tsx';
 import { ReviewCard } from './ReviewCard.tsx';
 import { RatingButtons } from './RatingButtons.tsx';
@@ -9,7 +9,8 @@ import { useAppHomeBusy } from '../../shell/app-navigation';
 import { GuideFooter } from '../../shell/daily-guide';
 
 type Runtime = { fallback: boolean; server: boolean; active: boolean; owner: string; store: DurableSession; request: number; sessionIsCurrent: () => boolean };
-export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRoundId }: {
+export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday, onEndSet, studySet, reviewLimit, completedRoundId }: {
+  studySet?: { id: string; independent: boolean }; onHabitsHome?: () => void; onSkipToday?: () => void; onEndSet?: () => Promise<void>;
   api: RecallApi | null; onPreviewNext?: () => void; onGuideExit?: () => void; reviewLimit?: number; completedRoundId?: string;
 }) {
   const session = useSiteSession();
@@ -53,7 +54,14 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
     setMessage('');
     try {
       let existing = state.store.read();
-      if (existing && (existing.finished || (existing.server && existing.id === completedRoundId))) {
+      if (studySet && existing?.server && existing.id !== studySet.id) {
+        if (!verified(existing) || !(await api.rounds?.read?.(existing.id,state.owner))?.[0]?.finished_at)
+          throw new Error('Reconcile the saved round on this device first.');
+        await state.store.clearFinished(existing.id,existing.id);
+        if (!isCurrent(state)) return;
+        existing=state.store.read();
+      }
+      if (!studySet && existing && (existing.finished || (existing.server && existing.id === completedRoundId))) {
         await state.store.clearFinished(existing.id, completedRoundId);
         if (!isCurrent(state)) return;
         if (api.rounds && !state.server && !state.fallback) {
@@ -91,7 +99,7 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
     const legacyPrefix = `recall.live.v1.${api.origin}.${owner}.`;
     const fallback = legacyScope === `${api.origin}.${owner}`;
     let server = !!api.rounds && !fallback;
-    if (server) {
+    if (server && !studySet?.independent) {
       try {
         const old = JSON.parse(window.localStorage.getItem(legacyKey) || 'null');
         // A pre-upgrade browser round must send its original event IDs first.
@@ -101,10 +109,10 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
         if ((old !== null && !empty) || hasOutbox) server = false;
       } catch { setMessage('Stored review needs recovery. Keep this browser data.'); return; }
     }
-    const key = server ? `recall.round.v3.${api.origin}.${owner}` : legacyKey;
+    const key = studySet?.independent ? `recall.study.v1.${api.origin}.${owner}.${studySet.id}` : server ? `recall.round.v3.${api.origin}.${owner}` : legacyKey;
     const state: Runtime = { fallback, server, owner, active: true, request: 0, store: null!, sessionIsCurrent };
     try {
-      state.store = makeDurableSession({ storage: window.localStorage, key, api, reviewLimit,
+      state.store = makeDurableSession({ storage: window.localStorage, key, api, reviewLimit, manifestId: studySet?.id, manifestOwner: studySet ? owner : undefined, releaseFinished: studySet?.independent,
         active: () => isCurrent(state),
         onChange: value => { if (isCurrent(state)) setSnapshot(value ? { owner, round: value } : null); }
       });
@@ -131,7 +139,7 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('online', onOnline);
     };
-  }, [api, owner, sessionIsCurrent, storageGeneration, legacyScope, reviewLimit, completedRoundId]);
+  }, [api, owner, sessionIsCurrent, storageGeneration, legacyScope, reviewLimit, completedRoundId, studySet?.id, studySet?.independent]);
 
   async function mutate(operation: (store: DurableSession, state: Runtime) => Promise<unknown>, focus = true) {
     const state = runtime.current;
@@ -142,6 +150,15 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
       await operation(state.store, state);
       if (isCurrent(state)) flush(state);
     } catch { if (isCurrent(state)) setMessage('Could not safely save this step. It has not been discarded. Try again.'); }
+    finally { if (isCurrent(state)) setBusy(false); }
+  }
+  async function leaveSet(exit: () => void | Promise<void>) {
+    const state=runtime.current;
+    if (!state || !isCurrent(state) || busy) return;
+    setBusy(true);
+    setMessage('');
+    try { await exit(); }
+    catch { if (isCurrent(state)) setMessage('Could not end this set. Your answers are kept. Check your connection and retry.'); }
     finally { if (isCurrent(state)) setBusy(false); }
   }
   function showFace(back: boolean, focus: boolean) {
@@ -224,13 +241,15 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
       </div>}
       {api && owner && <>
         <div ref={content} tabIndex={-1} className="screen-content">
+          {onHabitsHome && !onSkipToday && !previewNext && <div className="study-review-links"><button className="text-button" disabled={busy || savingFace} onClick={onHabitsHome}>Habits home</button>
+            {onEndSet && !round?.finished && <button className="text-button" disabled={busy || savingFace} onClick={() => void leaveSet(onEndSet)}>End this set</button>}</div>}
           {round?.finished ? <div className="saved-screen">
             <h1>Saved.</h1>
             <p>{actionCount} {actionCount === 1 ? 'habit check' : 'habit checks'} · {reviewedCount} {reviewedCount === 1 ? 'card reviewed' : 'cards reviewed'}</p>
             <p className="muted">{superseded ? `${superseded} ${superseded === 1 ? 'item was' : 'items were'} superseded before completion.` : 'Every response has been saved.'}</p>
           </div> : showReview ? <>
             {opportunity ? <div className="review-card">
-              {opportunity.cue && <p className="eyebrow">{opportunity.cue}</p>}
+              {(opportunity.cue || onHabitsHome) && <p className="eyebrow">{opportunity.cue || 'Habit check-in'}</p>}
               <h1 className="prompt">{opportunity.prompt}</h1>
             </div> : card ? <ReviewCard key={cardKey} flipRef={flipCard} card={card}
               index={round.cardIndex} count={round.cards.length} entering={entering}
@@ -252,7 +271,7 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
           {round?.server && conflict > 0 && <button className="text-button" disabled={busy} onClick={() => void mutate(store => store.syncRound(), false)}>Check saved answers</button>}
         </div>}
         <div className="action-dock">
-          {previewNext ? <button className="primary" disabled={busy} onClick={onPreviewNext}>Preview next round</button>
+          {previewNext ? <button className="primary" disabled={busy} onClick={onPreviewNext}>{studySet ? 'Habits home' : 'Preview next round'}</button>
             : round?.finished ? <button className="primary" disabled={busy} onClick={() => void mutate(async (store, state) => {
             await store.clearFinished(round.id);
             if (!isCurrent(state)) return;
@@ -274,7 +293,11 @@ export function App({ api, onPreviewNext, onGuideExit, reviewLimit, completedRou
               else if (runtime.current) void load(runtime.current);
             }}>Check again</button>}
         </div>
-        {onGuideExit && <GuideFooter step={2} onClick={onGuideExit} disabled={busy || savingFace} />}
+        {onHabitsHome && onSkipToday && <footer className="guide-footer" aria-label="Daily plan"><div>
+          <span>Step 2 of 2</span><button type="button" disabled={busy || savingFace} onClick={onHabitsHome}>Habits home</button>
+          <button type="button" disabled={busy || savingFace} onClick={() => void leaveSet(onSkipToday)}>Skip for today</button>
+        </div></footer>}
+        {onGuideExit && !onHabitsHome && <GuideFooter step={2} onClick={onGuideExit} disabled={busy || savingFace} />}
       </>}
     </section>;
 }

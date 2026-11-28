@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resetRound } from "../hosted-worker.mjs";
+import { resetRound, startButton } from "../hosted-worker.mjs";
 
 export const longFront = "While planning a weekend walk with a friend, what details should you agree on so it is easy for both of you to show up?";
 export const longBack = [
@@ -15,16 +15,16 @@ export default async function longCard(worker) {
   const { page, origin, config } = worker;
   const card = await resetRound(worker);
   const viewport = page.viewportSize();
-  const endpoint = config.url + "/rest/v1/rpc/recall_open_round";
+  const endpoint = config.url + "/rest/v1/rpc/recall_{open_round,study_manifest}";
   await page.route(endpoint, route => route.fulfill({ json: [{
-    round_id: randomUUID(), event_id: randomUUID(), card_id: card, item_kind: "review",
+    round_id: route.request().postDataJSON().p_id ?? route.request().postDataJSON().p_round_id, event_id: randomUUID(), card_id: card, item_kind: "review",
     position: 0, revision: 0, front: longFront, back: longBack, paired_action: false, opportunity_id: null,
     due_at: null, finished_at: null, answered_at: null, answer: null
   }] }));
   try {
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto(origin + "/recall/?dot=1");
-    await page.getByRole("button", { name: "Start round" }).click();
+    await startButton(page).click();
     const prompt = page.getByRole("heading", { name: longFront });
     await prompt.waitFor();
     await page.getByRole("button", { name: "Reveal answer" }).click();

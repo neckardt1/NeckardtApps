@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resetRound } from "../hosted-worker.mjs";
+import { resetRound, startButton } from "../hosted-worker.mjs";
 import { checkSuiteNavigation, phones } from "../mobile-layout.mjs";
 
 export default async function cardMotion(worker) {
   const { page, origin } = worker;
   const first = await resetRound(worker);
-  const endpoint = worker.config.url + "/rest/v1/rpc/recall_open_round";
+  const endpoint = worker.config.url + "/rest/v1/rpc/recall_{open_round,study_manifest}";
   const second = randomUUID(), nextEvent = randomUUID();
   await page.route(endpoint, async route => {
     const response = await route.fetch();
@@ -27,7 +27,7 @@ export default async function cardMotion(worker) {
   page.on("request", record);
   try {
     await page.goto(origin + "/recall/");
-    await button("Start round").click();
+    await startButton(page).click();
     let firstFlip = true;
     for (const { width, height } of phones) {
       await page.setViewportSize({ width, height });
@@ -73,12 +73,15 @@ export default async function cardMotion(worker) {
     }
     // Hold the fixture round's persistence lock while flipping. The face
     // should still respond, and grading must wait for the durable state.
-    await page.evaluate(key => new Promise(ready => {
+    await page.evaluate(({scope,first}) => new Promise(ready => {
+      const key=Object.keys(localStorage).find(k=>(k===`recall.round.v3.${scope}` || k.startsWith(`recall.study.v1.${scope}.`))
+        && !k.endsWith('.dismissed') && JSON.parse(localStorage.getItem(k)).cards?.some(c=>c.card_id===first));
+      if (!key) throw new Error("Fixture round has no durable store.");
       void navigator.locks.request(key, () => new Promise(release => {
         window.releaseCardMotionLock = release;
         ready();
       }));
-    }), `recall.round.v3.${worker.config.url}.${worker.id}`);
+    }), {scope:worker.config.url+"."+worker.id,first});
     try {
       await button("Reveal answer").click();
       assert(await button("Easy").isDisabled());

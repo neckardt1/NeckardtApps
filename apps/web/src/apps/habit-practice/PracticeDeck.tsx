@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigationType } from 'react-router';
 import { useSiteSession } from '../../shell/session.tsx';
 import { useAppView } from "../../shell/app-navigation";
+import { StudyDesk, type DailyExits } from './StudyDesk';
 import { App } from './App.tsx';
 import { CardBrowser } from './CardBrowser.tsx';
 import { hasUnfinishedRound, unfinished, readStoredRound, verified, type Round } from './durable-session.ts';
@@ -54,10 +55,10 @@ async function roundStatus(api: RecallApi, owner: string, isCurrent: () => boole
   }
 }
 
-export function PracticeDeck({ api }: { api: RecallApi | null }) {
+export function PracticeDeck({ api, daily }: { api: RecallApi | null; daily: DailyExits }) {
   const session = useSiteSession();
   return api && session.status === 'signed-in' && session.user
-    ? <Deck key={session.user.id} api={api} owner={session.user.id} />
+    ? <StudyDesk key={session.user.id} daily={daily} api={api} owner={session.user.id} legacy={<Deck api={api} owner={session.user.id} />}/>
     : <App api={api} />;
 }
 
