@@ -42,7 +42,7 @@ export function RatingButtons({ cardId, revision, preview, revealed, flip, savin
       })}
     </div>
     <button className="primary flip-control" aria-disabled={disabled} onClick={flip} aria-keyshortcuts="Space Enter">
-      {revealed ? 'Show question' : 'Reveal answer'}
+      {revealed ? 'Hide answer' : 'Reveal answer'}
     </button>
   </>;
 }
