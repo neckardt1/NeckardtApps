@@ -11,7 +11,8 @@ test("the next round, card status and reversible selection agree for the signed-
   const [cue, action, legacy, future, otherCard] = Array.from({ length: 5 }, () => randomUUID());
   const asOwner = async id => {
     await db.exec("reset role; set role authenticated");
-    await query("select set_config('request.jwt.claim.sub', $1, false)", [id]);
+    await query(`select set_config('request.jwt.claim.sub', $1, false), set_config('request.jwt.claims',$2,false)`,
+      [id, JSON.stringify({sub:id,role:"authenticated",aud:"authenticated",is_anonymous:false})]);
   };
   const preview = async () => (await query("select * from public.recall_round_preview()"))[0];
   const catalog = () => query("select * from public.recall_browse_cards()");
@@ -19,7 +20,7 @@ test("the next round, card status and reversible selection agree for the signed-
   try {
     await db.exec(`
       create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
-      create schema auth; create table auth.users(id uuid primary key);
+      create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
       create function auth.uid() returns uuid stable language sql as $$
         select nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
       grant usage on schema auth to anon, authenticated, service_role;`);
@@ -28,7 +29,6 @@ test("the next round, card status and reversible selection agree for the signed-
       await db.exec(await readFile(new URL(file, dir), "utf8"));
     }
     await query("insert into auth.users values ($1),($2)", [owner, other]);
-    await query("insert into flashcards_private.app_owner(owner_id) values ($1),($2)", [owner, other]);
     await query(`insert into flashcards_private.cards(owner_id,id,kind,front,back,due_at)
       values ($1,$2,'habit-recall','Cue','Answer',now()-interval '3 days'),
         ($1,$3,'habit-action','Legacy','Ledger only',now()),

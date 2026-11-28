@@ -11,7 +11,8 @@ test("only disposable users can reset and expire, preserving other owners and th
   const query = async (sql, params = []) => (await db.query(sql, params)).rows;
   const asUser = async id => {
     await db.exec("reset role; set role authenticated");
-    await query("select set_config('request.jwt.claim.sub', $1, false)", [id]);
+    await query(`select set_config('request.jwt.claim.sub', $1, false), set_config('request.jwt.claims',$2,false)`,
+      [id, JSON.stringify({sub:id,role:"authenticated",aud:"authenticated",is_anonymous:false})]);
   };
   const reset = async () => (await query("select public.recall_reset_fixture() as card"))[0].card;
   const snapshot = async owner => {
@@ -47,7 +48,8 @@ test("only disposable users can reset and expire, preserving other owners and th
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
       create schema auth;
-      create table auth.users(id uuid primary key, email text, raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at timestamptz);
+      create table auth.users(id uuid primary key, email text, raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at timestamptz,
+        is_anonymous boolean not null default false);
       create function auth.uid() returns uuid language sql stable as $$
         select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
       grant usage on schema auth to authenticated;`);
@@ -68,7 +70,6 @@ test("only disposable users can reset and expire, preserving other owners and th
     ]) {
       await query("insert into auth.users values ($1,$2,$3,$4,now() - $5::interval)", fields);
     }
-    await query("insert into flashcards_private.app_owner(owner_id) values ($1)", [ordinary]);
     const [{ id: originalCard }] = await query(`insert into flashcards_private.cards(owner_id, front, back)
       values ($1, 'Personal card', 'Personal answer') returning id`, [ordinary]);
     await gradeRound(ordinary, originalCard);

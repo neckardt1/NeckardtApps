@@ -233,7 +233,7 @@ export function TasksPage({ adapter, isCurrent, renderHome, footer }: TaskLayout
     onClick={() => chooseView("completed")}><TaskIcon name="check" />Completed</button>;
   function viewContent() {
     if (!snapshot) return loading && <p className="tasks-empty" role="status">Loading tasks…</p>;
-    if (!lists.length) return <p className="tasks-empty">Tasks isn’t enabled for this account.</p>;
+    if (!lists.length) return <p className="tasks-empty">Your private list is unavailable. Refresh Tasks to try again.</p>;
     if (view === "completed") return !loading && <CompletedTasks adapter={adapter} lists={lists}
       open={task => setPanel({ kind: "history", task })} />;
     if (view === "browse") return <>

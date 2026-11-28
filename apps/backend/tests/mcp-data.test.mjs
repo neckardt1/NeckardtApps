@@ -11,7 +11,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
   t.after(() => db.close());
   await db.exec(`
     create role anon; create role authenticated; create role supabase_auth_admin; create role service_role;
-    create schema auth; create table auth.users(id uuid primary key);
+    create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
     create function auth.uid() returns uuid stable language sql as $$
       select (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid
     $$;
@@ -25,20 +25,32 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     grant select on auth.oauth_clients to supabase_auth_admin;
   `);
   const migrations = new URL("../supabase/migrations/", import.meta.url);
-  for (const file of (await readdir(migrations)).filter(file => file.endsWith(".sql")).sort())
-    await db.exec(await readFile(new URL(file, migrations), "utf8"));
+  const files = (await readdir(migrations)).filter(file => file.endsWith(".sql")).sort();
+  const rollout = files.findIndex(file => file.endsWith("_signed_in_app_access.sql"));
+  assert.ok(rollout > 0);
+  for (const file of files.slice(0,rollout)) await db.exec(await readFile(new URL(file,migrations),"utf8"));
 
   const a = randomUUID(), b = randomUUID(), pilot = randomUUID(), writer = randomUUID(), reader = randomUUID();
   const [suite] = (await db.query("select client_id from neckardt_mcp.clients")).rows;
+  const muse = "2b48e1b6-1f01-44ca-9d86-7feeb15ccd10", callback = "https://agent.meta.ai/api/hatch/oauth/callback";
   const all = ["get_cards","create_cards","list_tasks","create_task","update_task","complete_task","set_task_focus"];
-  await db.query("insert into auth.users values ($1),($2)", [a,b]);
+  await db.query("insert into auth.users(id) values ($1),($2)", [a,b]);
   await db.query("insert into flashcards_private.app_owner(owner_id) values ($1),($2)", [a,b]);
   await db.query("insert into tasks_private.lists(slot,owner_id) values (1,$1),(2,$2)", [a,b]);
-  for (const [client,owner,tools] of [[pilot,a,[]],[writer,a,all],[reader,b,["get_cards","list_tasks"]]]) {
+  for (const [client,owner,tools] of [[pilot,null,[]],[writer,a,all],[reader,b,["get_cards","list_tasks"]]]) {
     await db.query(`insert into neckardt_mcp.clients(client_id,display_name,callback_url,owner_id,data_tools)
       values ($1,'Fixture','https://fixture.example.invalid/callback',$2,$3)`, [client,owner,tools]);
   }
+  await db.query("insert into neckardt_mcp.clients(client_id,display_name,callback_url,owner_id) values ($1,'Muse',$2,$3)", [muse,callback,a]);
   await db.exec("insert into auth.oauth_clients(id,redirect_uris) select client_id,callback_url from neckardt_mcp.clients");
+  const existingSession = randomUUID(), existingGrant = randomUUID(), existingReceipt = randomUUID();
+  await db.query("insert into auth.sessions(id,user_id,oauth_client_id) values ($1,$2,$3)",[existingSession,a,muse]);
+  await db.query("insert into auth.oauth_consents(id,user_id,client_id) values ($1,$2,$3)",[existingGrant,a,muse]);
+  await db.query("insert into neckardt_mcp.account_apps values ($1,$2,'habit_cards')",[a,muse]);
+  await db.query(`insert into neckardt_mcp.session_apps
+    select $1,$2,'habit_cards',$3,id,granted_at,$4,$5 from auth.oauth_consents where id=$6`,
+    [a,muse,existingSession,callback,existingReceipt,existingGrant]);
+  for (const file of files.slice(rollout)) await db.exec(await readFile(new URL(file,migrations),"utf8"));
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const keys = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), kid: "fixture" }] });
   // Use the hook's configured issuer to mint local fixture tokens. All transport and SQL run in process.
@@ -105,7 +117,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
   });
 
   await t.test("an existing OAuth session gains only the app scopes its owner accepts on a fresh token", async () => {
-    const client = suite.client_id, session = randomUUID(), anotherSession = randomUUID(), grant = randomUUID();
+    const client = pilot, session = randomUUID(), anotherSession = randomUUID(), grant = randomUUID();
     const insertSession = (id,owner) => db.query("insert into auth.sessions(id,user_id,oauth_client_id) values($1,$2,$3)",[id,owner,client]);
     await insertSession(session,a); await insertSession(anotherSession,a);
     await db.query("insert into auth.oauth_consents(id,user_id,client_id) values($1,$2,$3)",[grant,a,client]);
@@ -158,7 +170,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     await db.query("update auth.oauth_consents set revoked_at=now() where id=$1",[grant]);
     assert.deepEqual(await list(allFresh),link);
     await denied(allFresh,"get_cards",{});
-    assert.deepEqual(await manage(a,options),[]);
+    assert.deepEqual((await manage(a,options)).filter(o=>o.client_id===client),[]);
     await db.query("update auth.oauth_consents set revoked_at=null, granted_at=granted_at+interval '1 second' where id=$1",[grant]);
     await denied(allFresh,"get_cards",{});
     const updated = (await manage(a,options)).find(row=>row.session_id===session);
@@ -166,6 +178,50 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     await manage(a,allow,[client,session,grant,updated.granted_at,updated.callback_url,updated.apps]);
     await denied(allFresh,"get_cards",{});
     assert.deepEqual(await list(await token(client,a,session,undefined,"token_refresh")),[...link,"get_cards","create_cards"]);
+  });
+
+  await t.test("shared integrations offer fresh accounts their own apps after session consent", async () => {
+    const users = [randomUUID(),randomUUID()];
+    await db.query("insert into auth.users(id) values ($1),($2)",users);
+    assert.deepEqual(await list(await token(muse,a,existingSession)),["get_habit_practice_link","get_cards","create_cards"]);
+    const receipts = (await db.query("select receipt from neckardt_mcp.session_apps where session_id=$1",[existingSession])).rows;
+    assert.equal(receipts[0].receipt,existingReceipt);
+    const accounts = [];
+    for (const [i,user] of users.entries()) {
+      const client = [muse,suite.client_id][i], session = randomUUID(), browser = randomUUID(), grant = randomUUID();
+      await db.query("insert into auth.sessions(id,user_id,oauth_client_id) values ($1,$2,$3),($4,$2,null)",[session,user,client,browser]);
+      await db.query("insert into auth.oauth_consents(id,user_id,client_id) values ($1,$2,$3)",[grant,user,client]);
+      const manage = (sql,args=[]) => db.transaction(async tx => {
+        await tx.exec("set local role authenticated");
+        await tx.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({
+          sub:user,aud:"authenticated",role:"authenticated",is_anonymous:false,session_id:browser})]);
+        return (await tx.query(sql,args)).rows;
+      });
+      const [option] = await manage("select * from public.neckardt_mcp_connection_options()");
+      assert.equal(option.client_id,client); assert.deepEqual(option.apps,["habit_cards","tasks"]);
+      assert.equal(option.approved,false);
+      const before = await token(client,user,session);
+      assert.deepEqual(await list(before),["get_habit_practice_link"]);
+      await denied(before,"list_tasks",{});
+      await manage("select public.neckardt_mcp_allow_apps($1,$2,$3,$4,$5,$6)",
+        [client,session,grant,option.granted_at,option.callback_url,option.apps]);
+      assert.deepEqual(await list(before),["get_habit_practice_link"]);
+      const bearer = await token(client,user,session,undefined,"token_refresh");
+      assert.deepEqual(await list(bearer),["get_habit_practice_link",...all]);
+      const {lists} = await ok(bearer,"list_tasks");
+      assert.deepEqual(lists.map(l=>l.kind),["private"]);
+      const card = {id:randomUUID(),front:"Private fixture?",back:"Private answer"};
+      await ok(bearer,"create_cards",{approved_exact_wording:true,items:[{kind:"fact",card}]});
+      accounts.push({bearer,card,list:lists[0].id});
+    }
+    const [first,second] = accounts;
+    assert.notEqual(first.list,second.list);
+    assert.deepEqual((await ok(second.bearer,"get_cards",{ids:[first.card.id]})).cards,[]);
+    await denied(second.bearer,"create_task",{list_id:first.list,request_id:randomUUID(),
+      fields:{title:"Foreign",plannedDate:null,plannedTime:null,deadlineDate:null,deadlineTime:null,showAfterDate:null,showAfterTime:null}});
+    await db.query("delete from neckardt_mcp.account_apps where owner_id is null and client_id=$1 and app='tasks'",[muse]);
+    await denied(first.bearer,"list_tasks",{});
+    assert.equal((await ok(second.bearer,"list_tasks")).lists[0].id,second.list);
   });
 
   await t.test("approved batches are atomic, exact, retryable and visible only to their owner", async () => {

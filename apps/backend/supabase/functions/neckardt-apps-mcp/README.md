@@ -18,7 +18,7 @@ batch and verifies the owner and saved content in the transaction. Preserve the 
 
 Data access on an existing OAuth registration is scoped to the account and the apps approved in
 Manage connections. The Edge function relays the verified client, subject, session and signed approval
-receipts to a service-only RPC. Each app enforces its own enrollment and visibility. See the
+receipts to a service-only RPC. Each app enforces card ownership or task list membership. See the
 [consent and registration guide](../../../../web/src/oauth/README.md).
 
 The [Habit Practice completion event](apps/habit-practice/events.ts), `habit.practice.round.completed`,

@@ -58,7 +58,6 @@ export async function checkAutomaticRounds(origin, remote) {
     await bootstrap(db);
     const owner = randomUUID();
     await db.query("insert into auth.users values ($1)", [owner]);
-    await db.query("insert into flashcards_private.app_owner(owner_id) values($1)", [owner]);
     const callback = callbackFixture(db, owner);
     browser = await chromium.launch(process.env.CHROME_BIN
       ? {executablePath:process.env.CHROME_BIN} : {channel:"chrome"});
