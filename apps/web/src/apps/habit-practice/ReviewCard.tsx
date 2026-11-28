@@ -67,7 +67,7 @@ export function ReviewCard({ card, index, count, revealed, disabled, entering, s
     if (!gesture || gesture.id !== event.pointerId) return;
     const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
     if (!gesture.axis && Math.max(Math.abs(dx), Math.abs(dy)) >= 6) {
-      gesture.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      gesture.axis = Math.abs(dx) > 1.5 * Math.abs(dy) ? 'x' : 'y';
       if (gesture.axis === 'y') gesture.touch?.abort();
       if (gesture.axis === 'x') {
         // Pick up an interrupted CSS transition at its current visual angle.
@@ -97,12 +97,15 @@ export function ReviewCard({ card, index, count, revealed, disabled, entering, s
 
   return <div className={'review-card flip-scene' + (slideIn ? ' card-enter' : '')}>
     <p className="eyebrow">Card {index + 1} of {count}</p>
+    <h1 className="prompt">{card.front}</h1>
     <div className="card-surface" onPointerDown={down} onPointerMove={move} onPointerUp={end}
       onPointerCancel={event => end(event, true)} onLostPointerCapture={event => end(event, true)}>
       <div className="card-rotor" ref={rotor}>
-        <div className="card-face" inert={revealed}><h1 className="prompt">{card.front}</h1></div>
+        <div className="card-face" inert={revealed}>
+          <strong>Answer hidden</strong>
+          <span>Tap or drag sideways</span>
+        </div>
         <div className="card-face card-back" inert={!revealed}>
-          <h1 className="prompt">{card.front}</h1>
           <div className="answer-panel" aria-label="Answer"><FormattedText text={card.back} /></div>
         </div>
       </div>
