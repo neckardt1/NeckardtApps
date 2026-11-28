@@ -83,18 +83,34 @@ export default async function guidedHome(worker) {
     await page.reload();
     const positions = await dockPositions(page, 1, "Done");
     await button("Done").click();
+    await button("Begin").or(button("Reveal answer")).waitFor();
+    const combined=await button("Begin").isVisible();
+    if (combined) await button("Begin").click();
+    const skip=combined?"Skip for today":"Skip practice";
+    async function resumeGuide() {
+      if (!combined) return;
+      const resume=button("Resume guided set");
+      await resume.or(button("Hide answer")).or(button("Reveal answer")).waitFor();
+      if (await resume.isVisible()) await resume.click();
+    }
+    async function leaveWithReminder() {
+      if (!combined) return button("Skip practice").click();
+      await button("Habits home").click();
+      await page.getByRole("link",{name:"Home",exact:true}).click();
+    }
     await button("Reveal answer").click();
     await page.getByText("Fixture answer", { exact: true }).waitFor();
-    assert.deepEqual(await dockPositions(page, 2, "Skip practice"), positions);
-    await button("Skip practice").click();
+    assert.deepEqual(await dockPositions(page, 2, skip), positions);
+    await leaveWithReminder();
     await reminder.waitFor();
     await page.reload();
-    await reminder.click();
+    await reminder.click(); await resumeGuide();
     await page.getByText("Fixture answer", { exact: true }).waitFor();
-    await page.reload();
+    await page.reload(); await resumeGuide();
     await page.getByText("Fixture answer", { exact: true }).waitFor();
-    await button("Skip practice").click();
-    await button("Dismiss Habit Practice for today").click();
+    await button(skip).click();
+    await page.waitForURL(origin + "/");
+    if (!combined) await button("Dismiss Habit Practice for today").click();
     await page.reload();
     await page.getByText("No picks left for today.", { exact: true }).waitFor();
     assert.equal(await reminder.count(), 0);
@@ -103,8 +119,12 @@ export default async function guidedHome(worker) {
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await button("Pick tasks").click();
     await button("Done").click();
+    if (combined) {
+      await button("Begin").click();
+      await button("Reveal answer").click();
+    }
     await page.getByText("Fixture answer", { exact: true }).waitFor();
-    await button("Skip practice").click();
+    await leaveWithReminder();
     const row = await reminder.boundingBox();
     const x = row.x + row.width / 2, y = row.y + row.height / 2;
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -118,7 +138,7 @@ export default async function guidedHome(worker) {
     await page.clock.setFixedTime(new Date());
     await page.goto(origin);
     await button("Pick tasks").click();
-    await button("Done").click();
+    await button("Done").click(); await resumeGuide();
     await page.getByText("Fixture answer", { exact: true }).waitFor();
     const [grade, finished] = await Promise.all([
       page.waitForResponse(r => r.url().endsWith("/functions/v1/recall-grade") && r.request().postDataJSON()?.grade === "medium"),
@@ -135,7 +155,7 @@ export default async function guidedHome(worker) {
     await page.getByRole("link", { name: "Pick more tasks" }).waitFor();
     assert.equal(await reminder.count(), 0);
     await page.goto(origin + "/recall/");
-    await page.getByText("No cards due right now.").waitFor();
+    await (combined ? button("No prompts available") : page.getByText("No cards due right now.")).waitFor();
     await button("Browse all cards").click();
     await page.getByLabel("Search cards").waitFor();
     assert.equal(await button("Skip practice").count(), 0);

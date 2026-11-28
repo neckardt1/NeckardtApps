@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { resetRound } from "../hosted-worker.mjs";
+import { resetRound, startButton } from "../hosted-worker.mjs";
 
 export default async function roundControls(worker) {
   const { page, origin } = worker;
@@ -7,15 +7,20 @@ export default async function roundControls(worker) {
   const button = name => page.getByRole("button", { name, exact: true });
   const opens = [];
   const recordOpen = req => {
-    if (req.method() === "POST" && req.url().endsWith("/rpc/recall_open_round")) opens.push(req.postDataJSON());
+    if (req.method() === "POST" && /\/rpc\/recall_(open_round|start_study_set)$/.test(req.url())) opens.push(req.postDataJSON());
   };
   page.on("request", recordOpen);
   try {
     await resetRound(worker);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(origin + "/recall/");
-    await page.getByText("0 check-ins · 1 recall card", { exact: true }).waitFor();
-    assert.equal(await page.getByLabel("Recall cards per round").inputValue(), "5");
+    await startButton(page).waitFor();
+    const combined=await page.getByRole("heading",{name:"Overall progress"}).isVisible();
+    if (combined) await page.getByText(/1 prompt available/).waitFor();
+    else {
+      await page.getByText("0 check-ins · 1 recall card",{exact:true}).waitFor();
+      assert.equal(await page.getByLabel("Recall cards per round").inputValue(),"5");
+    }
     await button("Browse all cards").click();
     const summary = page.locator("summary").filter({ hasText: card });
     await summary.getByText(/Due now/).waitFor();
@@ -26,7 +31,7 @@ export default async function roundControls(worker) {
     await summary.getByText(/Paused/).waitFor();
     assert.equal(await summary.locator("time").getAttribute("datetime"), due);
     await page.getByRole("link", { name: "Habits home" }).click();
-    await page.getByText("No cards due right now.").waitFor();
+    await (combined ? button("No prompts available") : page.getByText("No cards due right now.")).waitFor();
     assert.equal(await button("Start round").count(), 0);
     await button("Browse all cards").click();
     await page.getByLabel("Status", { exact: true }).selectOption("paused");
@@ -37,16 +42,18 @@ export default async function roundControls(worker) {
     await summary.getByText(/Due now/).waitFor();
     assert.equal(await summary.locator("time").getAttribute("datetime"), due);
     await page.getByRole("link", { name: "Habits home" }).click();
-    await page.getByLabel("Recall cards per round").selectOption("10");
+    if (combined) { await button("Set size").click(); assert.equal(await page.getByRole("slider").inputValue(),"1"); }
+    else await page.getByLabel("Recall cards per round").selectOption("10");
     assert.equal(opens.length, 0);
-    await button("Start round").click();
+    await startButton(page).click();
     await page.getByRole("heading", { name: card }).waitFor();
-    assert.equal(opens[0].p_review_limit, 10);
+    assert.equal(combined ? opens[0].p_size : opens[0].p_review_limit, combined ? 1 : 10);
     await page.reload();
-    await page.getByText("0 check-ins · 1 recall card left").waitFor();
+    await page.getByText(combined ? "Saved · 0 of 1 answered" : "0 check-ins · 1 recall card left").waitFor();
     assert.equal(await page.getByLabel("Recall cards per round").count(), 0);
-    await button("Continue round").click();
+    await button(combined ? "Resume" : "Continue round").click();
     await page.getByRole("heading", { name: card }).waitFor();
-    assert.equal(opens.at(-1).p_round_id, opens[0].p_round_id);
+    if (combined) assert.equal(opens.length,1);
+    else assert.equal(opens.at(-1).p_round_id,opens[0].p_round_id);
   } finally { page.off("request", recordOpen); }
 }

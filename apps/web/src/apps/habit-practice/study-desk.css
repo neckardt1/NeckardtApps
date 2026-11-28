@@ -1,0 +1,204 @@
+.habit-practice.study-desk {
+  max-width: 40rem;
+  padding: clamp(1.4rem, 4svh, 2.5rem) clamp(1rem, 5vw, 2rem) 2rem;
+  gap: 0;
+}
+.habit-practice.study-desk h1 {
+  font:
+    400 clamp(2.25rem, 8vw, 3.3rem) / 1.1 Georgia,
+    serif;
+  letter-spacing: -0.055em;
+}
+.study-desk h2,
+.study-desk h3 {
+  font-family: Georgia, serif;
+  font-weight: 400;
+  margin: 0;
+}
+.study-desk h2 {
+  font-size: 1.45rem;
+}
+.study-desk h3 {
+  font-size: 1.16rem;
+}
+.study-desk p,
+.study-desk small,
+.study-desk li {
+  overflow-wrap: anywhere;
+}
+.study-desk .study-muted,
+.study-builder p,
+.study-desk small,
+.study-day p {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.study-muted {
+  margin: 0.35rem 0 0.85rem;
+}
+.study-bar {
+  display: flex;
+  gap: 2px;
+  height: 0.65rem;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--line);
+}
+.study-bar i {
+  min-width: 0;
+}
+.study-desk .fresh {
+  background: #d7d3b4;
+}
+.study-desk .learning {
+  background: #cd9169;
+}
+.study-desk .longer {
+  background: #548167;
+}
+.study-legend {
+  display: flex;
+  gap: 0.2rem 0.78rem;
+  flex-wrap: wrap;
+  list-style: none;
+  margin: 0.45rem 0 0.12rem;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.81rem;
+}
+.study-legend i {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.3rem;
+  border-radius: 2px;
+}
+.study-desk summary,
+.study-desk .text-button,
+.study-exits .text-button {
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--green);
+}
+.study-day summary,
+.study-other summary {
+  width: fit-content;
+  padding: 0.7rem 0;
+  font-size: 0.875rem;
+}
+.study-day p {
+  margin: 0 0 0.75rem;
+}
+.study-desk .study-bookmark,
+.study-desk header,
+.study-filter-note,
+.study-exits {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.study-bookmark {
+  padding: 0.7rem 0.9rem;
+  border-radius: 0.65rem;
+  margin: 0.45rem 0;
+  background: var(--sage);
+}
+.study-bookmark button {
+  flex: none;
+  min-height: 44px;
+}
+.study-builder {
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--card);
+  padding: 0.6rem 0.9rem 0.85rem;
+  margin: 0.9rem 0;
+}
+.study-builder p {
+  margin: 0.05rem 0 0.75rem;
+}
+.study-builder .primary,
+.study-prep .primary {
+  width: 100%;
+  min-height: 3rem;
+}
+.study-builder small {
+  display: block;
+  margin-top: 0.35rem;
+}
+.study-size {
+  display: block;
+  font-size: 0.9rem;
+}
+.study-size output {
+  float: right;
+  font-weight: 650;
+}
+.study-size input {
+  width: 100%;
+  min-height: 44px;
+  accent-color: var(--green);
+}
+.study-categories ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.study-categories label {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  min-height: 44px;
+  border-bottom: 1px solid var(--line);
+}
+.study-categories label:has(input) {
+  cursor: pointer;
+}
+.study-categories input {
+  width: 1.08rem;
+  height: 1.08rem;
+  margin: 0;
+  accent-color: var(--green);
+}
+.study-categories label > span:last-child {
+  width: 22%;
+  margin-left: auto;
+  flex: none;
+}
+.study-categories .study-bar {
+  height: 0.3rem;
+  gap: 1px;
+}
+.study-categories .text-button,
+.study-builder .text-button {
+  white-space: nowrap;
+}
+.study-browse {
+  align-self: flex-start;
+  margin: 0.65rem 0;
+}
+.study-exits {
+  margin: 0.35rem 0;
+}
+.study-prep > p {
+  color: var(--muted);
+}
+.study-prep .primary {
+  margin-top: 1rem;
+}
+.card-labels textarea {
+  display: block;
+  width: 100%;
+  font: inherit;
+}
+
+.screen-content:has(> .study-review-links) { position: relative; }
+.screen-content:has(> .study-review-links) .eyebrow { padding-inline-end: 10.5rem; }
+.screen-content > .study-review-links { display:flex; position:absolute; z-index:1; right:0; top:-.55rem; }
+.study-review-links .text-button { min-height:44px; font-size:.85rem; padding-inline:.4rem; }
+
+@media (max-width: 360px) {
+  .site-main .habit-practice .guide-footer button { padding: .25rem .4rem; }
+}

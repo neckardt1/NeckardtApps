@@ -8,7 +8,7 @@ export type Round = {
   version: 2; id: string; server?: boolean;
   cards: (DueCard & { event_id?: string })[];
   opportunities: (Opportunity & { event_id?: string; paired?: boolean })[];
-  summary?: { reviews: number; actions: number; superseded: number };
+  summary?: { reviews: number; actions: number; superseded: number; released?: number };
   cardIndex: number; opportunityIndex: number; revealed: boolean;
   started: boolean; finished: boolean; saves: Save[];
 };
@@ -57,10 +57,11 @@ export function unfinished(round: Round | null, finishedServerRound?: string): r
   return !!(round.started || round.cards.length || round.opportunities.length || round.saves.length);
 }
 
-export function hasUnfinishedRound(origin: string, owner: string, finishedServerRound?: string) {
+export function hasUnfinishedRound(origin: string, owner: string, finishedServerRound?: string, openPrimary?: string | null) {
   const scope = `${origin}.${owner}`;
   for (const version of ['v2', 'v3']) {
     const round = readStoredRound(localStorage, `recall.round.${version}.${scope}`);
+    if (openPrimary !== undefined && round?.server && round.id !== openPrimary && verified(round)) continue;
     if (unfinished(round, finishedServerRound)) return true;
   }
   return Object.keys(localStorage).some(key => key.startsWith(`recall.live.v1.${scope}.`));
@@ -68,8 +69,8 @@ export function hasUnfinishedRound(origin: string, owner: string, finishedServer
 
 // One atomic record contains progress, queued writes, and verified acknowledgements.
 // Separate Web Locks serialize local mutations and network draining across tabs.
-export function makeDurableSession({ storage, key, api, reviewLimit = defaultReviewLimit, lock = browserLock, onChange = () => {}, active = () => true }: {
-  storage: StoragePort; key: string; api: RecallApi; reviewLimit?: number; lock?: Lock;
+export function makeDurableSession({ storage, key, api, manifestId, manifestOwner, releaseFinished = false, reviewLimit = defaultReviewLimit, lock = browserLock, onChange = () => {}, active = () => true }: {
+  storage: StoragePort; key: string; api: RecallApi; manifestId?: string; manifestOwner?: string; releaseFinished?: boolean; reviewLimit?: number; lock?: Lock;
   onChange?: (round: Round | null) => void; active?: () => boolean;
 }) {
   const read = () => readStoredRound(storage, key);
@@ -78,7 +79,8 @@ export function makeDurableSession({ storage, key, api, reviewLimit = defaultRev
       if (!active()) return null;
       const before = read();
       const after = change(before && clone(before));
-      if (after) storage.setItem(key, JSON.stringify(after));
+      if (releaseFinished && after?.server && after.finished && verified(after)) storage.removeItem(key);
+      else if (after) storage.setItem(key, JSON.stringify(after));
       if (active()) onChange(after);
       return after;
     });
@@ -98,10 +100,13 @@ export function makeDurableSession({ storage, key, api, reviewLimit = defaultRev
         let rows: RoundItem[];
         try {
           // Open reuses the owner's active round atomically, including on a new device.
-          rows = await remote.open(before?.server ? before.id : crypto.randomUUID(), reviewLimit);
+          if (manifestId) {
+            if (!remote.read || !manifestOwner) throw new Error('Saved sets unavailable.');
+            rows = await remote.read(manifestId,manifestOwner);
+          } else rows = await remote.open(before?.server ? before.id : crypto.randomUUID(), reviewLimit);
         } catch (error) {
           if (!active()) return;
-          if (!(error instanceof MissingRoundRpc) || before?.server) throw error;
+          if (manifestId || !(error instanceof MissingRoundRpc) || before?.server) throw error;
           // On a partial rollout, recover an existing manifest before considering legacy mode.
           try {
             rows = await remote.latest();
@@ -183,7 +188,7 @@ export function makeDurableSession({ storage, key, api, reviewLimit = defaultRev
         const r = read();
         if (r?.id !== id || !verified(r)) return;
         if (!r.finished && !(r.server && r.id === completedRoundId)) return;
-        if (r.server) storage.setItem(key + '.dismissed', r.id);
+        if (r.server && !releaseFinished) storage.setItem(key + '.dismissed', r.id);
         storage.removeItem(key);
         onChange(null);
       });
@@ -201,7 +206,9 @@ export function makeDurableSession({ storage, key, api, reviewLimit = defaultRev
           if (!save) {
             if (!allAnswered(round) || !verified(round) ||
                 !(round.cards.length || round.opportunities.length || round.saves.length)) return;
-            const rows = round.server ? await api.rounds!.finish(round.id) : null;
+            let rows: RoundItem[] | null = null;
+            if (round.server) rows = manifestOwner
+              ? await api.rounds!.finish(round.id,manifestOwner) : await api.rounds!.finish(round.id);
             await update(r => {
               if (!r || r.id !== round.id) return r;
               return rows ? restoreRound(rows, r) : { ...r, finished: true };

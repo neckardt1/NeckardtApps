@@ -15,7 +15,9 @@ export function restoreRound(items: RoundItem[], cached: Round | null): Round {
     const action = save.kind === 'action';
     const row = byId.get(action ? save.event.action_id : save.event.review_id);
     if (!row) throw new Error('The saved round no longer contains a queued answer.');
-    if (row.answer === null) return save;
+    // Ending a set on another device releases ungraded prompts. It cannot acknowledge
+    // an offline response: retain that exact event until the grading service settles it.
+    if (row.answer === null || row.answer === 'released') return save;
     // An opportunity can expire while a timely answer is offline. Only a
     // committed result or a definitive rejection can settle that queued write.
     if (row.answer === 'superseded' && !row.finished_at
@@ -36,6 +38,9 @@ export function restoreRound(items: RoundItem[], cached: Round | null): Round {
   const recall = group('review');
   const action = group('action');
   const current = recall.rows[recall.index];
+  const released = items.filter(item => item.answer === 'released' && !submitted.has(item.event_id)).length;
+  const verified = saves.every(save => save.status === 'saved' || save.status === 'superseded');
+  const recorded = (item: RoundItem) => item.answer !== null && item.answer !== 'superseded' && item.answer !== 'released';
   const superseded = items.filter(item => item.answer === 'superseded').length;
   return {
     version: 2, server: true, id: header.round_id,
@@ -49,12 +54,12 @@ export function restoreRound(items: RoundItem[], cached: Round | null): Round {
     })),
     cardIndex: recall.index, opportunityIndex: action.index,
     started: !!local?.started || items.some(item => item.answer !== null),
-    finished: header.finished_at !== null, saves,
+    finished: header.finished_at !== null && verified, saves,
     revealed: !!local?.revealed && !!current && local.cards[local.cardIndex]?.event_id === current.event_id,
     summary: {
-      reviews: recall.rows.filter(item => item.answer !== null && item.answer !== 'superseded').length,
-      actions: action.rows.filter(item => item.answer !== null && item.answer !== 'superseded').length,
-      superseded
+      reviews: recall.rows.filter(recorded).length,
+      actions: action.rows.filter(recorded).length,
+      superseded, ...(released ? {released} : {})
     }
   };
 }

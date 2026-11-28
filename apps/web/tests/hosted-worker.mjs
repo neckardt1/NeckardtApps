@@ -66,6 +66,7 @@ async function fixtureRpc(worker, name) {
       localStorage.removeItem(`recall.round.v2.${scope}`);
       localStorage.removeItem(`recall.round.v3.${scope}`);
       localStorage.removeItem(`recall.round.v3.${scope}.dismissed`);
+      for (const key of Object.keys(localStorage)) if (key.startsWith(`recall.study.v1.${scope}.`)) localStorage.removeItem(key);
     }
     return data;
   }, { config: worker.config, id: worker.id, name });
@@ -76,17 +77,19 @@ export async function resetRound(worker) {
   return fixtureRpc(worker, "recall_reset_fixture");
 }
 
+export const startButton = page => page.getByRole("button", {name: /^(Start round|Start \d+-prompt set)$/});
+
 export async function prepareRound(worker) {
   const card = await resetRound(worker);
   await worker.page.goto(worker.origin + "/recall/");
-  await worker.page.getByRole("button", { name: "Start round", exact: true }).click();
+  await startButton(worker.page).click();
   await worker.page.getByRole("heading", { name: "Worker card " + worker.id, exact: true }).waitFor();
   return card;
 }
 
-export async function gradeRound(worker, card) {
+export async function gradeRound(worker, card, revealed = false) {
   const { page, config } = worker;
-  await page.getByRole("button", { name: "Reveal answer" }).click();
+  if (!revealed) await page.getByRole("button", { name: "Reveal answer" }).click();
   await page.getByText("Fixture answer", { exact: true }).waitFor();
   const [response] = await Promise.all([
     page.waitForResponse(r => r.request().method() === "POST" && r.url() === config.url + "/functions/v1/recall-grade"
@@ -106,7 +109,9 @@ export async function smoke(workers) {
   await gradeRound(workers[0], cards[0]);
   if (workers[1]) {
     const due = await fixtureRpc(workers[1], "recall_due");
-    assert.deepEqual(due.map(row => [row.card_id, row.revision]), [[cards[1], 0]]);
+    const independent = await workers[1].page.getByRole("button",{name:"End this set"}).isVisible();
+    assert.deepEqual(due.map(row => [row.card_id, row.revision]), independent ? [] : [[cards[1], 0]]);
+    await workers[1].page.getByRole("heading",{name:"Worker card " + workers[1].id}).waitFor();
     await gradeRound(workers[1], cards[1]);
   }
 }
