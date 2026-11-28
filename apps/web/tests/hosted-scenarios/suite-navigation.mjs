@@ -4,7 +4,7 @@ export default async function suiteNavigation({ page, origin }) {
   const bar = page.locator(".topbar");
   const apps = bar.getByRole("button", { name: "Apps", exact: true });
   await page.goto(origin);
-  for (const size of phones) {
+  for (const size of [...phones, { width: 375, height: 667 }, { width: 188, height: 334 }]) {
     await page.setViewportSize(size);
     for (const theme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme: theme });
