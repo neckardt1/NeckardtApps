@@ -166,7 +166,7 @@ test('Manage connections allows scopes only on click and disconnects only the se
   const muse = crypto.randomUUID(), chat = crypto.randomUUID(), revoked: string[] = [];
   const option = { client_id:muse, callback_url:'https://muse.example.invalid/cb', session_id:crypto.randomUUID(),
     connected_at:'2026-01-01T00:00:00Z', consent_id:crypto.randomUUID(), granted_at:'2026-01-01T00:00:00Z',
-    apps:['habit_cards','tasks'], approved:false };
+    apps:['habit_cards','sites','tasks'], approved:false };
   let approvals = 0;
   const apps = [{ id: muse, name: 'Muse' }, { id: chat, name: 'Neckardt Apps MCP' }];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -204,6 +204,7 @@ test('Manage connections allows scopes only on click and disconnects only the se
   const allow = [...host.querySelectorAll('button')].find(item => item.textContent === 'Allow app access for Muse');
   expect(host.textContent).toContain('Household changes are shared');
   expect(host.textContent).toContain('approve their exact wording');
+  expect(host.textContent).toContain('Upload new private HTML sites to your account.');
   expect(approvals).toBe(0);
   await act(async () => { allow!.click(); });
   expect(approvals).toBe(1);
