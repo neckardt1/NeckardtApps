@@ -18,7 +18,6 @@ from uuid import uuid4
 
 MIGRATIONS = "apps/backend/supabase/migrations"
 CLI_VERSION = "2.75.0"
-DOCKER = ["docker", "--host=unix:///var/run/docker.sock"]
 SANDBOX_URL = "postgresql://postgres@127.0.0.1:5432/rehearsal"
 LIVE_PROJECT = "jjgepkhpvslqwzkquqaf"
 BASELINE_END = "20261128214746"
@@ -171,17 +170,25 @@ def backup(state, base, url, env):
         return dest, digest
 
 
+def docker_command():
+    system = "unix:///var/run/docker.sock"
+    rootless = f"unix:///run/user/{os.getuid()}/docker.sock"
+    endpoint = os.environ.get("DOCKER_HOST", system)
+    require(endpoint in (system, rootless), "Use the local system or operator rootless Docker socket")
+    return ["docker", "--host=" + endpoint]
+
+
 @contextmanager
-def sandbox(image):
+def sandbox(docker, image):
     require(re.fullmatch(r"(?:[\w./:-]+@)?sha256:[0-9a-f]{64}", image),
             "Rehearsal needs a locally available, digest-pinned PostgreSQL image")
     name = "neckardt-rehearsal-" + uuid4().hex
-    run("Create isolated Rehearsal", [*DOCKER, "create", "--pull=never", "--name", name,
+    run("Create isolated Rehearsal", [*docker, "create", "--pull=never", "--name", name,
         "--network=none", "--log-driver=none", "--tmpfs", "/var/lib/postgresql/data",
         "-e", "PGDATA=/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image])
-    prefix = [*DOCKER, "exec", "-i", "--user", "postgres", name]
+    prefix = [*docker, "exec", "-i", "--user", "postgres", name]
     try:
-        run("Start Rehearsal", [*DOCKER, "start", name])
+        run("Start Rehearsal", [*docker, "start", name])
         # The official entrypoint starts a temporary server during initialization.
         run("Wait for Rehearsal", [*prefix, "sh", "-ec",
             'i=0; until [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q; '
@@ -189,7 +196,7 @@ def sandbox(image):
         run("Create empty Rehearsal database", [*prefix, "createdb", "-T", "template0", "rehearsal"])
         yield name, prefix
     finally:
-        run("Remove isolated Rehearsal", [*DOCKER, "rm", "-fv", name])
+        run("Remove isolated Rehearsal", [*docker, "rm", "-fv", name])
 
 
 def check_sql(label, prefix, url, check, env=None):
@@ -253,6 +260,7 @@ def execute(args, state):
     cli = shutil.which("supabase")
     require(cli and run("CLI version", [cli, "--version"], env=env).decode().strip() == CLI_VERSION,
             "Install the documented Supabase CLI version")
+    docker = docker_command()
     restore_check = (state / "checks" / (base + ".restore.sql")).read_text()
     smoke = (state / "checks" / (head + ".smoke.sql")).read_text()
     with tempfile.TemporaryDirectory(dir=state) as stage:
@@ -268,15 +276,15 @@ def execute(args, state):
         source_cli = [cli, "--workdir", str(project)]
         push("Source", source_cli, url, pending, env)
         dump, digest = backup(state, base, url, env)
-        with sandbox(cfg["image"]) as (name, prefix):
+        with sandbox(docker, cfg["image"]) as (name, prefix):
             require(sha256(dump) == digest, "Backup checksum changed before restore")
             with dump.open("rb") as stream:
                 run("Rehearsal restore", [*prefix, "pg_restore", "--exit-on-error",
                     "--single-transaction", "--dbname=rehearsal"], stdin=stream)
             ledger("Restored", prefix, "rehearsal", before, pinned=pinned)
             check_sql("Restored data check", prefix, "rehearsal", restore_check)
-            run("Copy CLI", [*DOCKER, "cp", cli, name + ":/tmp/supabase"])
-            run("Set CLI execute mode", [*DOCKER, "exec", name, "chmod", "0555", "/tmp/supabase"])
+            run("Copy CLI", [*docker, "cp", cli, name + ":/tmp/supabase"])
+            run("Set CLI execute mode", [*docker, "exec", name, "chmod", "0555", "/tmp/supabase"])
             # Copy the same verified plan to the isolated rehearsal.
             run("Create Rehearsal migration directory", [*prefix, "mkdir", "-p", "/tmp/project/supabase/migrations"])
             for filename in cli_files:

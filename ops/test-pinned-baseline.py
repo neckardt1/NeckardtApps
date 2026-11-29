@@ -29,7 +29,7 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 box, base = sys.argv[1:3]
-db = [*runner.DOCKER, "exec", "-i", "-u", "postgres", box, "psql", "-XqAtv", "ON_ERROR_STOP=1"]
+db = [*runner.docker_command(), "exec", "-i", "-u", "postgres", box, "psql", "-XqAtv", "ON_ERROR_STOP=1"]
 state = Path(os.environ["NECKARDT_APPS_RUNNER_DIR"])
 cfg = json.loads((state / "config.json").read_text())
 assert cfg["host"] == "127.0.0.1" and cfg["user"] == "postgres"
