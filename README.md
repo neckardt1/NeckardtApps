@@ -69,7 +69,7 @@ contexts, and forwards the synthetic origin to loopback. It creates synthetic ta
 **Rehearsal** is a private, disposable environment isolated from Live Beta.
 
 1. Identify the exact reviewed release commit and the behavior to verify. Confirm a fresh,
-   verified [Live Beta backup](.agents/skills/backup/SKILL.md) covers the affected data.
+   verified [operator backup](ops/README.md) covers the affected Live Beta data.
 2. Restore that backup into Rehearsal using definitions matching Live Beta. Verify the
    restored data, then apply the release there and exercise the changed behavior.
 3. Once Rehearsal passes and the [PR checks and approvals](.agents/skills/pr/SKILL.md)

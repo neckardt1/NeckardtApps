@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Run the public entry point against a synthetic TLS source and disposable Rehearsal.
+set -euo pipefail
+umask 077
+runner=$(realpath "$(dirname "$0")/db-release.py")
+work=$(mktemp -d)
+docker=(docker --host=unix:///var/run/docker.sock)
+image=$("${docker[@]}" image inspect --format '{{.Id}}' "${1:?supply a local PostgreSQL 17 image}")
+box=$("${docker[@]}" create --log-driver=none --tmpfs /var/lib/postgresql/data \
+    -p 127.0.0.1::5432 --entrypoint bash "$image" -ec '
+    umask 077
+    openssl rand -hex 32 > /tmp/fixture-password
+    chown postgres:postgres /tmp/fixture-password
+    export POSTGRES_PASSWORD_FILE=/tmp/fixture-password
+    { printf "127.0.0.1:*:postgres:postgres:"; cat /tmp/fixture-password; } > /tmp/fixture-passfile
+    gosu postgres openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=synthetic \
+        -addext subjectAltName=IP:127.0.0.1 -keyout /tmp/server.key -out /tmp/server.crt 2>/dev/null
+    exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key')
+cleanup() {
+    "${docker[@]}" rm -fv "$box" >/dev/null
+    rm -rf "$work"
+}
+trap cleanup EXIT
+cd "$work"
+"${docker[@]}" start "$box" >/dev/null
+"${docker[@]}" exec "$box" sh -ec 'i=0; until [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q; do i=$((i+1)); [ "$i" -lt 60 ]; sleep 1; done'
+port=$("${docker[@]}" port "$box" 5432/tcp)
+export NECKARDT_APPS_RUNNER_DIR="$work/state"
+mkdir -p state/checks repo
+"${docker[@]}" cp "$box:/tmp/server.crt" state/root.crt
+"${docker[@]}" cp "$box:/tmp/fixture-passfile" state/passfile
+chmod 0600 state/passfile
+python3 - "${port##*:}" "$image" <<'PY'
+import json, sys
+from pathlib import Path
+Path("state/config.json").write_text(json.dumps(dict(host="127.0.0.1", port=int(sys.argv[1]),
+    user="postgres", database="postgres", passfile=str(Path("state/passfile").resolve()), image=sys.argv[2])))
+PY
+cd repo
+git init -q -b main
+git config user.name Fixture
+git config user.email fixture@example.invalid
+migrations=apps/backend/supabase/migrations
+mkdir -p "$migrations"
+initial=20260101000000_initial
+change=20260102000000_add_label
+echo 'create table public.fixture (id bigint generated always as identity primary key, label text unique);' > "$migrations/$initial.sql"
+git add .
+git commit -qm baseline
+base=$(git rev-parse HEAD)
+sql=("${docker[@]}" exec -i -u postgres "$box" psql -Xqv ON_ERROR_STOP=1)
+"${sql[@]}" < "$migrations/$initial.sql"
+"${sql[@]}" <<'SQL'
+create schema supabase_migrations;
+create table supabase_migrations.schema_migrations(version text primary key, name text, statements text[]);
+insert into supabase_migrations.schema_migrations values ('20260101000000','initial',
+array['create table public.fixture (id bigint generated always as identity primary key, label text unique)']);
+insert into public.fixture(label) values ('fixture-A'), ('fixture-B');
+SQL
+cat > "$migrations/$change.sql" <<'SQL'
+-- Release fixture
+alter table public.fixture add column enabled boolean default true;
+insert into public.fixture(label) values ('fixture-C');
+SQL
+git add .
+git commit -qm candidate
+head=$(git rev-parse HEAD)
+git update-ref refs/remotes/origin/main "$head"
+echo "select array_agg(label order by id) = array['fixture-A', 'fixture-B'] and (select last_value from public.fixture_id_seq) = 2 from public.fixture;" > "../state/checks/$base.restore.sql"
+echo "select array_agg(id order by id) = array[1,2,3]::bigint[] and bool_and(enabled) from public.fixture;" > "../state/checks/$head.smoke.sql"
+"$runner" backup "$base"
+"$runner" rehearse "$base" "$head"
+"$runner" deploy "$base" "$head"
+test "$("${sql[@]}" -Atc 'select count(*) from public.fixture')" = 2
+
+# A wrong CA must stop before credentials, a backup or an apply.
+mv ../state/root.crt ../state/good.crt
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=wrong \
+    -keyout ../wrong.key -out ../state/root.crt 2>/dev/null
+if "$runner" deploy "$base" "$head" --apply; then exit 1; fi
+mv ../state/good.crt ../state/root.crt
+
+mv ../state/passfile ../good-passfile
+: > ../state/passfile
+if "$runner" deploy "$base" "$head" --apply; then exit 1; fi
+mv ../good-passfile ../state/passfile
+
+# A changed ledger name or SQL under the same version must stop before a write.
+"${sql[@]}" -c "update supabase_migrations.schema_migrations set name='different'"
+if "$runner" deploy "$base" "$head" --apply; then exit 1; fi
+"${sql[@]}" -c "update supabase_migrations.schema_migrations set name='initial'"
+"${sql[@]}" -c "update supabase_migrations.schema_migrations set statements = array['select 42']"
+if "$runner" deploy "$base" "$head" --apply; then exit 1; fi
+"${sql[@]}" -c "update supabase_migrations.schema_migrations set statements = array['create table public.fixture (id bigint generated always as identity primary key, label text unique)']"
+mv "../state/checks/$head.smoke.sql" ../good.sql
+echo 'select false' > "../state/checks/$head.smoke.sql"
+if "$runner" deploy "$base" "$head" --apply; then exit 1; fi
+test "$("${sql[@]}" -Atc 'select count(*) from public.fixture')" = 2
+mv ../good.sql "../state/checks/$head.smoke.sql"
+"$runner" deploy "$base" "$head" --apply
+test "$("${sql[@]}" -Atc 'select count(*) from public.fixture where enabled')" = 3
+echo 'Disposable TLS source and Rehearsal passed.'
