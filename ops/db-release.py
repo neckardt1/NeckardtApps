@@ -20,6 +20,13 @@ MIGRATIONS = "apps/backend/supabase/migrations"
 CLI_VERSION = "2.75.0"
 DOCKER = ["docker", "--host=unix:///var/run/docker.sock"]
 SANDBOX_URL = "postgresql://postgres@127.0.0.1:5432/rehearsal"
+LIVE_PROJECT = "jjgepkhpvslqwzkquqaf"
+BASELINE_END = "20261128214746"
+# SHA-256 of git ls-tree -z for the approved historical migration directory.
+BASELINE_GIT_SHA256 = "1dac57618dc600dd174ffd296caf319ce3d2afa9426df87e9d5117f9ea10177f"
+BASELINE_LEDGER_SHA256 = "bf85e7922e40a597fc70a0bad5af10a66a1f413061e11cf94c3faaadbc517b57"
+HISTORY_MARKER = b"do $$ begin raise exception 'Historical migration must never execute'; end $$;\n"
+
 LEDGER = """select json_build_array(version, name, statements)
 from supabase_migrations.schema_migrations order by version"""
 
@@ -55,6 +62,25 @@ def migration_files(sha):
     return files
 
 
+def uses_live_baseline(cfg):
+    host = cfg["host"].lower().rstrip(".")
+    direct = host == f"db.{LIVE_PROJECT}.supabase.co"
+    pooler = host.endswith(".pooler.supabase.com") and cfg["user"].endswith("." + LIVE_PROJECT)
+    if direct or pooler:
+        require(cfg["database"] == "postgres" and int(cfg["port"]) == 5432,
+                "Use the verified project session endpoint")
+        return True
+    return False
+
+
+def verify_git_baseline(sha):
+    # Compare the historical filenames, modes and blob identities to the reviewed Git tree.
+    entries = git("ls-tree", "-z", f"{sha}:{MIGRATIONS}").split(b"\0")
+    prefix = [e for e in entries if e and e.split(b"\t", 1)[1][:14] <= BASELINE_END.encode()]
+    require(hashlib.sha256(b"\0".join(prefix) + b"\0").hexdigest() == BASELINE_GIT_SHA256,
+            "Git migration history differs from the pinned baseline")
+
+
 def matches_sql(sql, statements):
     if not isinstance(statements, list) or not statements:
         return False
@@ -79,13 +105,37 @@ def query(label, prefix, url, sql, env=None):
                        "-d", url, "-c", sql], env=env).decode().strip()
 
 
-def ledger(label, prefix, url, files, env=None):
-    rows = query(label + " ledger read", prefix, url, LEDGER, env).splitlines()
+def ledger(label, prefix, url, files, env=None, *, pinned=False):
+    sql = LEDGER
+    if pinned:
+        # Keep historical statement arrays private. PostgreSQL's JSONB serialization preserves
+        # their boundaries. Read both the prefix and suffix in the same database snapshot.
+        sql = f'''select json_build_array(version, name, case when version collate "C" <= '{BASELINE_END}'
+          then to_jsonb(encode(sha256(convert_to(to_jsonb(statements)::text, 'UTF8')), 'hex'))
+          else to_jsonb(statements) end)
+          from supabase_migrations.schema_migrations order by version collate "C"'''
+    rows = [json.loads(row) for row in query(label + " ledger read", prefix, url, sql, env).splitlines()]
+    filenames = []
+    if pinned:
+        digest = hashlib.sha256()
+        for version, name, statement_hash in rows:
+            if version > BASELINE_END:
+                break
+            require(re.fullmatch(r"[0-9]{14}", version) and re.fullmatch(r"[a-z0-9_]+", name)
+                    and isinstance(statement_hash, str) and re.fullmatch(r"[0-9a-f]{64}", statement_hash),
+                    label + " invalid historical migration")
+            digest.update(f"{version}\t{name}\t{statement_hash}\n".encode())
+            filenames.append(f"{version}_{name}.sql")
+        require(digest.hexdigest() == BASELINE_LEDGER_SHA256,
+                label + " migration ledger differs from the pinned baseline")
+        rows = rows[len(filenames):]
+        files = {name: blob for name, blob in files.items() if name[:14] > BASELINE_END}
     require(len(rows) == len(files), label + " migration ledger count differs from Git")
-    for row, (filename, sql) in zip(rows, files.items()):
-        version, name, statements = json.loads(row)
-        require(filename == f"{version}_{name}.sql" and matches_sql(sql.decode(), statements),
+    for (version, name, statements), (filename, blob) in zip(rows, files.items()):
+        require(filename == f"{version}_{name}.sql" and matches_sql(blob.decode(), statements),
                 label + " migration ledger differs from Git at " + filename)
+        filenames.append(filename)
+    return filenames
 
 
 def push(label, cmd, url, pending, env=None, *, apply=False):
@@ -188,7 +238,11 @@ def execute(args, state):
     env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=str(state / "root.crt"),
                PGCONNECT_TIMEOUT="10", PGPASSFILE=cfg["passfile"], NO_COLOR="1")
     print(f"{args.command} base {base} release {head}", flush=True)
-    ledger("Source", [], url, before, env)
+    pinned = uses_live_baseline(cfg)
+    if pinned:
+        verify_git_baseline(base)
+        verify_git_baseline(head)
+    installed = ledger("Source", [], url, before, env, pinned=pinned)
     require(query("Source backup coverage", [], url,
                   "select not pg_is_in_recovery() and not exists (select from pg_foreign_table)", env) == "t",
             "Backup requires a primary database without foreign tables")
@@ -205,7 +259,11 @@ def execute(args, state):
         project = Path(stage) / "project"
         migrations = project / "supabase/migrations"
         migrations.mkdir(parents=True)
-        for name, sql in after.items():
+        cli_files = after
+        if pinned:
+            cli_files = {name: HISTORY_MARKER for name in installed}
+            cli_files.update({name: after[name] for name in pending})
+        for name, sql in cli_files.items():
             (migrations / name).write_bytes(sql)
         source_cli = [cli, "--workdir", str(project)]
         push("Source", source_cli, url, pending, env)
@@ -215,13 +273,13 @@ def execute(args, state):
             with dump.open("rb") as stream:
                 run("Rehearsal restore", [*prefix, "pg_restore", "--exit-on-error",
                     "--single-transaction", "--dbname=rehearsal"], stdin=stream)
-            ledger("Restored", prefix, "rehearsal", before)
+            ledger("Restored", prefix, "rehearsal", before, pinned=pinned)
             check_sql("Restored data check", prefix, "rehearsal", restore_check)
             run("Copy CLI", [*DOCKER, "cp", cli, name + ":/tmp/supabase"])
             run("Set CLI execute mode", [*DOCKER, "exec", name, "chmod", "0555", "/tmp/supabase"])
-            # Transfer only Git blobs to the container.
+            # Copy the same verified plan to the isolated rehearsal.
             run("Create Rehearsal migration directory", [*prefix, "mkdir", "-p", "/tmp/project/supabase/migrations"])
-            for filename in after:
+            for filename in cli_files:
                 with (migrations / filename).open("rb") as stream:
                     run("Copy migration", [*prefix, "sh", "-c", 'cat > "$1"', "copy",
                         "/tmp/project/supabase/migrations/" + filename], stdin=stream)
@@ -229,17 +287,17 @@ def execute(args, state):
                              "/tmp/supabase", "--workdir", "/tmp/project"]
             push("Rehearsal", rehearsal_cli, SANDBOX_URL, pending)
             push("Rehearsal", rehearsal_cli, SANDBOX_URL, pending, apply=True)
-            ledger("Rehearsal", prefix, "rehearsal", after)
+            ledger("Rehearsal", prefix, "rehearsal", after, pinned=pinned)
             check_sql("Rehearsal release smoke", prefix, "rehearsal", smoke)
         print("Rehearsal restored, migrated and smoke-tested.", flush=True)
 
         if args.command == "deploy" and args.apply:
-            ledger("Pre-apply source", [], url, before, env)
+            ledger("Pre-apply source", [], url, before, env, pinned=pinned)
             push("Pre-apply source", source_cli, url, pending, env)
             print("Applying rehearsed migrations to source: " + ", ".join(pending), flush=True)
             try:
                 push("Source", source_cli, url, pending, env, apply=True)
-                ledger("Post-apply source", [], url, after, env)
+                ledger("Post-apply source", [], url, after, env, pinned=pinned)
                 check_sql("Source release smoke", [], url, smoke, env)
             except Stop as failure:
                 # Report only known Git versions. A missing ledger row cannot rule out partial SQL.

@@ -32,11 +32,15 @@ ops/db-release.py deploy <deployed-sha> <reviewed-main-sha>
 ops/db-release.py deploy <deployed-sha> <reviewed-main-sha> --apply
 ```
 
-Every run checks the source ledger against the deployed commit, including SQL, names and versions. A timestamp assigned by a connector that differs from Git stops the run. An operator lock prevents overlapping runs in the same private directory.
+Every run checks the source ledger against the deployed commit.
+
+For the NeckardtApps project's verified direct or session-pooler endpoint, the runner pins two historical prefixes through version `20261128214746`. The 25 Git files at migration tree `7874fb45ab7db6d985b1cde4e15b8fb2904eca6e` and the 31 hosted rows have separately reviewed identities.
+
+The Git pin covers names, modes and blobs. The hosted pin covers ordered versions, names and statement arrays. Historical hosted filenames are represented in the temporary CLI project by SQL that raises an error if executed. The runner rechecks the ledger at restore and apply. A changed prefix stops the release before the affected step. Every later migration must match Git by version, name and SQL, and every dry run must propose exactly the new files. Other endpoints use the full Git ledger. See the constants in the trusted runner for both digests. An operator lock prevents overlapping runs in the same private directory.
 
 Backup uses a consistent whole-database, custom-format dump. It reads the archive end to end before publishing the file and its SHA-256 in the run output. The archive includes ordinary local table rows, definitions, ownership, ACLs, sequence state and large objects. PostgreSQL selectively dumps extension-owned table data according to the extension’s configuration. Verify affected extension data coverage separately. Role definitions, tablespaces, platform secrets, external files and Storage object bytes need separate recovery arrangements. The runner rejects foreign tables and standbys. Retain these private archives under the operator's backup policy. The existing private Drive row snapshots have a separate format and retention policy.
 
-Rehearsal requires a release from the trusted main history. It checks the CLI dry run against the exact appended Git filenames, takes a fresh backup, checks its checksum and restores it into a new network-isolated PostgreSQL container. The container receives only the archive stream, committed migrations, CLI binary and private checks. The operator's home and backup directory are never mounted. Rehearsal checks the baseline data, applies the exact candidate blobs, compares the resulting ledger and runs the release smoke query. It removes the container and volumes on exit. After a host crash or forced kill the operator must check for a leftover `neckardt-rehearsal-*` container before continuing.
+Rehearsal requires a release from the trusted main history. It checks the CLI dry run against the exact appended Git filenames, takes a fresh backup, checks its checksum and restores it into a new network-isolated PostgreSQL container. The container receives only the archive stream, verified migration plan, CLI binary and private checks. The operator's home and backup directory are never mounted. Rehearsal checks the baseline data, applies the exact candidate blobs, compares the resulting ledger and runs the release smoke query. It removes the container and volumes on exit. After a host crash or forced kill the operator must check for a leftover `neckardt-rehearsal-*` container before continuing.
 
 Deploy defaults to a dry run. The operator checks required CI, reviews, backup scope and any destructive-change approval per the [PR skill](../.agents/skills/pr/SKILL.md) before selecting `--apply`. Apply requires the exact local `origin/main` tip and repeats the fresh backup and rehearsal. Immediately before writing it rechecks the source ledger and dry run. A failure stops further steps. If a write was attempted, the runner reports which candidate files have ledger entries when it can read the source. Inspect actual objects and data before deciding on recovery, including when an interrupted migration has no ledger row. A source restore is a separate operator decision.
 
@@ -47,3 +51,5 @@ Put the documented CLI and PostgreSQL clients on PATH, pull a PostgreSQL 17 imag
 ```sh
 ops/test-db-release.sh postgres:17
 ```
+
+To verify a specific pending migration, supply its SQL file as a second argument. The test checks the pinned CLI plans that file alone and stops before backup or execution of that candidate.
