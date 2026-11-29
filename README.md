@@ -63,6 +63,25 @@ contexts, and forwards the synthetic origin to loopback. It creates synthetic ta
 
 ## Deployment
 
+### Proposed release procedure
+
+**Live Beta** is the persistent environment with real accounts and data.
+**Rehearsal** is a private, disposable environment isolated from Live Beta.
+
+1. Identify the exact reviewed release commit and the behavior to verify. Confirm a fresh,
+   verified [Live Beta backup](.agents/skills/backup/SKILL.md) covers the affected data.
+2. Restore that backup into Rehearsal using definitions matching Live Beta. Verify the
+   restored data, then apply the release there and exercise the changed behavior.
+3. Once Rehearsal passes and the [PR checks and approvals](.agents/skills/pr/SKILL.md)
+   are complete, deploy the same reviewed release to Live Beta. Verify the affected
+   behavior there and record the commit and result.
+
+If any step fails, stop and report the commit, environment, failed check and what
+already applied. Decide on recovery separately. Restoring Live Beta requires an
+explicit decision.
+
+### Current deployment mechanics
+
 A push to `main` runs the checks and deploys the web workspace to GitHub Pages.
 The launcher and Habit Practice share a React Router entry. The Pages fallback
 preserves direct links on the custom domain and the `/NeckardtApps/` project path.
