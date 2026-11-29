@@ -2,10 +2,16 @@
 # Run the public entry point against a synthetic TLS source and disposable Rehearsal.
 set -euo pipefail
 umask 077
+if (( $# < 1 || $# > 2 )); then
+    echo "Usage: $0 <local PostgreSQL 17 image> [candidate SQL file]" >&2
+    exit 2
+fi
 runner=$(realpath "$(dirname "$0")/db-release.py")
+plan_file=()
+if [[ $# == 2 ]]; then plan_file=("$(realpath "$2")"); fi
 work=$(mktemp -d)
 docker=(docker --host=unix:///var/run/docker.sock)
-image=$("${docker[@]}" image inspect --format '{{.Id}}' "${1:?supply a local PostgreSQL 17 image}")
+image=$("${docker[@]}" image inspect --format '{{.Id}}' "$1")
 box=$("${docker[@]}" create --log-driver=none --tmpfs /var/lib/postgresql/data \
     -p 127.0.0.1::5432 --entrypoint bash "$image" -ec '
     umask 077
@@ -99,4 +105,5 @@ test "$("${sql[@]}" -Atc 'select count(*) from public.fixture')" = 2
 mv ../good.sql "../state/checks/$head.smoke.sql"
 "$runner" deploy "$base" "$head" --apply
 test "$("${sql[@]}" -Atc 'select count(*) from public.fixture where enabled')" = 3
+python3 "$(dirname "$runner")/test-pinned-baseline.py" "$box" "$head" "${plan_file[@]}"
 echo 'Disposable TLS source and Rehearsal passed.'
