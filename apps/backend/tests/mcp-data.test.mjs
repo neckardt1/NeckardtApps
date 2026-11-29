@@ -39,6 +39,8 @@ test("signed suite MCP requests use the registered tools and isolated app data",
   const [suite] = (await db.query("select client_id from neckardt_mcp.clients")).rows;
   const muse = "2b48e1b6-1f01-44ca-9d86-7feeb15ccd10", callback = "https://agent.meta.ai/api/hatch/oauth/callback";
   const all = ["get_cards","create_cards","list_tasks","create_task","update_task","complete_task","set_task_focus"];
+  const fields = {title:"Fixture", plannedDate:null, plannedTime:null, deadlineDate:null, deadlineTime:null,
+    showAfterDate:null, showAfterTime:null};
   await db.query("insert into auth.users(id) values ($1),($2)", [a,b]);
   await db.query("insert into flashcards_private.app_owner(owner_id) values ($1),($2)", [a,b]);
   await db.query("insert into tasks_private.lists(slot,owner_id) values (1,$1),(2,$2)", [a,b]);
@@ -231,6 +233,9 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       assert.deepEqual(await list(bearer),["get_habit_practice_link",...all]);
       const {lists} = await ok(bearer,"list_tasks");
       assert.deepEqual(lists.map(l=>l.kind),["private"]);
+      const created = await ok(bearer,"create_task",{list_id:lists[0].id,request_id:randomUUID(),fields});
+      const attribution = await db.query("select actor_id,oauth_client_id from tasks_private.activity where task_id=$1",[created.id]);
+      assert.deepEqual(attribution.rows,[{actor_id:user,oauth_client_id:client}]);
       const card = {id:randomUUID(),front:"Private fixture?",back:"Private answer"};
       await ok(bearer,"create_cards",{approved_exact_wording:true,items:[{kind:"fact",card}]});
       accounts.push({bearer,card,list:lists[0].id});
@@ -280,9 +285,8 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     const lists = (await ok(wa,"list_tasks")).lists;
     assert.deepEqual(lists.map(l=>l.kind),["private"]);
     const [other] = (await ok(rb,"list_tasks")).lists;
-    const fields = {title:"Fixture", plannedDate:null, plannedTime:null, deadlineDate:null, deadlineTime:null,
-      showAfterDate:null, showAfterTime:null};
     const create = {list_id:lists[0].id, request_id:randomUUID(), fields};
+    await schemaDenied("create_task",{...create,client_id:reader});
     const task = await ok(wa,"create_task",create);
     assert.deepEqual(await ok(wa,"create_task",create),task);
     await denied(wa,"create_task",{...create,list_id:other.id});
@@ -308,8 +312,16 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       const history = await tx.query("select action, by_you from public.tasks_history($1,$2)", [a,shared.id]);
       assert.deepEqual(history.rows.map(row=>row.action), ["completed","rescheduled","promoted","created"]);
       assert(history.rows.every(row=>row.by_you));
+      // Browser attribution stays empty even if the session has a lookalike setting.
+      await tx.query("select set_config('tasks_private.oauth_client_id',$1,true)", [reader]);
       await tx.query("select public.tasks_complete($1,$2,1)", [a,task.id]);
     });
+    const audit = id => db.query("select action,oauth_client_id from tasks_private.activity where task_id=$1 order by ordinal",[id]);
+    assert.deepEqual((await audit(shared.id)).rows,
+      ["created","promoted","rescheduled","completed"].map(action=>({action,oauth_client_id:writer})));
+    assert.deepEqual((await audit(task.id)).rows,[
+      {action:"created",oauth_client_id:writer},{action:"completed",oauth_client_id:null}
+    ]);
     assert.deepEqual((await ok(wa,"list_tasks")).tasks,[]);
     // The public web endpoint retains its first-party session check after the implementation moves.
     await assert.rejects(db.transaction(async tx => {
