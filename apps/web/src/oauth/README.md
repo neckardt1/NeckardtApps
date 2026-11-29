@@ -18,7 +18,7 @@ the account profile, including email, to the OAuth client, even for `openid` alo
    endpoint authentication `none` and the integration's single exact HTTPS callback.
 2. Add one row in `neckardt_mcp.clients` using the public client ID, display name and identical
    callback. A shared integration uses a null `owner_id`. Register the two app offers once
-   for that recipient so any regular account can choose them after connecting. For example,
+   for that recipient so any regular account can review them when connecting. For example,
    bind the verified public client ID, display name and exact callback to this statement.
 
    ```sql
@@ -40,25 +40,24 @@ the account profile, including email, to the OAuth client, even for `openid` alo
    `openid`. ChatGPT also supports `openid email offline_access` and its existing Dot event
    destination. Muse uses `openid` and the Habit Practice link.
 
-   After approving the native OAuth connection, the user opens **Account → Manage connections**,
-   reviews the recipient and apps, and chooses **Allow app access** for the intended session.
-   A refreshed token for that session can use the approved data tools. Disconnecting the native
-   grant or removing the underlying offer revokes its session receipts. Existing narrow,
-   registration-level grants retain their original limits.
+   The Connect screen names the recipient and the offered permissions. Allow records those
+   permissions for this OAuth request. At code exchange, its first access token can use them.
+   Prior session-specific approvals continue to work. An older identity grant supplies no
+   evidence of app consent. Its owner can open **Account → Manage connections**, review the
+   apps and choose **Allow app access** for that session, then refresh the connection.
+   Disconnecting a grant or removing an offer invalidates the corresponding receipts.
 3. Give the integration its public ID and the suite resource URL. Start **Connect** in the
    integration so it creates the PKCE verifier and state. New clients using existing capabilities
    need no Pages rebuild, Edge deployment or client-specific environment variables.
 
-Users can disconnect a grant under **Account → Manage connections**. Supabase revokes the user's
-sessions for that client. Its refresh tokens stop working, while the MCP accepts an already-issued
-access token until expiry. Existing Dot webhook subscriptions have their own unsubscribe and expiry.
-If Supabase returns only a redirect for a previous grant, disconnect that app and start Connect
-again to review the registered client and callback. The sign-in for consent and grant management
-uses a separate in-memory session.
+When Supabase recognizes a previous grant, use **Manage connections** to review an existing
+session. To start a fresh one, disconnect the grant and choose **Connect** in the integration.
+Disconnect invalidates app receipts immediately and stops refreshes. Other token permissions
+can last until expiry. Dot webhook subscriptions have their own unsubscribe and expiry.
 
-Deploy the registry migration and the shared MCP function for this release. The verifier requires
-the signed permission claim, so previously issued ChatGPT tokens need their normal refresh or a
-reconnect. The existing public ChatGPT ID and grant remain usable.
+Apply the connection app consent migration before publishing its Pages consumer. The MCP
+initialization instructions direct clients to Manage connections when users ask about missing
+tools. The consent and management pages use their own in-memory sign-in session.
 
 ## Recall canary
 
