@@ -8,8 +8,11 @@ import { defaultReviewLimit, type RecallApi } from './recall-api';
 import type { SavedSet, Stages, StudyHome } from './study-data';
 import './study-desk.css';
 
+function showChooser(dialog: HTMLDialogElement | null) {
+  if (dialog && !dialog.open) dialog.showModal();
+}
+
 const count = (n: number, name: string) => `${n} ${name}${n === 1 ? '' : 's'}`;
-const setName = (r: SavedSet) => (r.independent ? r.labels?.join(' + ') || 'My study set' : 'Guided set');
 export type DailyExits = { suite(): void; skip(): void };
 
 function Bar({ stages }: { stages: Stages }) {
@@ -86,8 +89,7 @@ export function StudyDesk({
       /* The current set still uses the chosen size. */
     }
   }
-  const [sizing, setSizing] = useState(false);
-  const [filtering, setFiltering] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<{ data: StudyHome | null; labels: typeof labels; refresh: number }>();
   const [error, setError] = useState('');
@@ -109,8 +111,7 @@ export function StudyDesk({
   }, [scope, refresh, view, result]);
   const target = /^(guided|study)\/([0-9a-f-]{36})$/i.exec(view);
   const home = () => {
-    setFiltering(false);
-    setSizing(false);
+    setChoosing(false);
     setLabels(null);
     setRefresh((n) => n + 1);
     choose('home');
@@ -257,9 +258,8 @@ export function StudyDesk({
       if (!isCurrent() || !active.current) return;
       pending.current = null;
       if (id) {
+        setChoosing(false);
         setLabels(null);
-        setFiltering(false);
-        setSizing(false);
         open(id, !guide);
       } else setRefresh((n) => n + 1);
     } catch {
@@ -345,86 +345,202 @@ export function StudyDesk({
       </section>
     );
 
-  const s = data.overall,
-    total = s.fresh + s.learning + s.longer;
-  const bookmark = (r: SavedSet) => {
-    const local = device.find((d) => d.id === r.id && d.sync);
-    return (
-      <article className="study-bookmark" key={r.id}>
-        <div>
-          <h3>{setName(r)}</h3>
-          <small>
-            {!local && 'Saved · '}
-            {Math.max(r.answered, local?.answered ?? 0)} of {r.total} answered{local && ' · Answers to sync'}
-            {r.superseded > 0 && ` · ${r.superseded} superseded`}
-          </small>
-        </div>
-        <button className="secondary" onClick={() => open(r.id, r.independent)}>
-          Resume
-        </button>
-      </article>
-    );
-  };
+  const s = data.overall;
+  const total = s.fresh + s.learning + s.longer;
   const all = data.categories.map((c) => c.label);
+  const latest = rounds[0];
+  const setName = (r: SavedSet) =>
+    r.independent
+      ? r.labels?.join(' + ') || (data.rounds.includes(r) ? 'All categories' : 'My study set')
+      : 'Guided set';
+  const scopeName = labels === null ? 'All categories' : labels.join(' + ') || 'No categories selected';
+  const availability = current ? count(ready, 'prompt') + ' available' : 'Checking…';
+  const nextReview = current && !ready && data.next_review_at && (
+    <small>
+      Next recall{' '}
+      <time dateTime={data.next_review_at}>
+        {new Date(data.next_review_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+      </time>
+    </small>
+  );
+  const startButton = (
+    <button className="primary" onClick={start} disabled={busy || !current || !length}>
+      {length ? `Start ${length}-prompt set` : 'No prompts available'}
+    </button>
+  );
+  function configure(label?: string) {
+    setLabels(label !== undefined && all.length > 1 ? [label] : null);
+    setChoosing(true);
+  }
   function toggle(label: string) {
     const selected = labels ?? all;
     const next = all.filter((l) => (l === label ? !selected.includes(l) : selected.includes(l)));
     setLabels(next.length === all.length ? null : next);
   }
+  function savedStatus(r: SavedSet) {
+    const local = device.find((d) => d.id === r.id && d.sync);
+    return (
+      <small>
+        {!local && 'Saved · '}
+        {Math.max(r.answered, local?.answered ?? 0)} of {r.total} answered{local && ' · Answers to sync'}
+        {r.superseded > 0 && ` · ${r.superseded} superseded`}
+      </small>
+    );
+  }
+
   return (
-    <section className="habit-practice study-desk" aria-label="Habits home">
-      <h1>Overall progress</h1>
-      <p className="study-muted">{count(total, 'recall card')} across all categories</p>
-      <Bar stages={s} />
-      <ul className="study-legend">
-        <li>
-          <i className="fresh" />
-          {s.fresh} new
-        </li>
-        <li>
-          <i className="learning" />
-          {s.learning} learning
-        </li>
-        <li>
-          <i className="longer" />
-          {s.longer} long interval
-        </li>
-      </ul>
-      <details className="study-day">
-        <summary>{count(data.today_recalls + data.today_actions, 'answer')} today</summary>
-        <p>
-          {count(data.today_recalls, 'recall')} · {count(data.today_actions, 'check-in')}. Long-interval
-          recalls are scheduled at least 21 days apart.
-        </p>
-      </details>
-      {rounds[0] && (
-        <section aria-label="Saved sets">
-          {bookmark(rounds[0])}
+    <section className="habit-practice study-desk study-library" aria-label="Habits home">
+      <h1>Study library</h1>
+      <p className="library-count">
+        {count(total, 'recall card')} across {all.length} {all.length === 1 ? 'category' : 'categories'}
+      </p>
+      <section className="study-categories">
+        <header>
+          <h2>Categories</h2>
+          <button className="text-button" disabled={busy} onClick={() => choose('browse')}>
+            Browse all cards
+          </button>
+        </header>
+        {all.length ? (
+          <ul>
+            {data.categories.map((c) => (
+              <li key={c.label}>
+                <button
+                  className="category-row"
+                  disabled={busy}
+                  onClick={() => configure(c.label)}
+                  aria-label={`Choose ${c.label}`}
+                  aria-description={stageText(c)}
+                >
+                  <strong>{c.label}</strong>
+                  <span>{count(c.fresh + c.learning + c.longer, 'recall card')}</span>
+                  <span title={stageText(c)}>
+                    <Bar stages={c} />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="study-muted">No categories yet.</p>
+        )}
+      </section>
+      <div className="library-actions">
+        {latest ? (
+          <button className="primary" onClick={() => open(latest.id, latest.independent)}>
+            Resume set
+          </button>
+        ) : (
+          startButton
+        )}
+        <button className="secondary" disabled={busy} onClick={() => configure()}>
+          Choose a set
+        </button>
+      </div>
+      {retry}
+      <div className="library-summaries">
+        <section>
+          <h2>Study set</h2>
+          {latest ? (
+            <>
+              <p>{setName(latest)}</p>
+              {savedStatus(latest)}
+            </>
+          ) : (
+            <>
+              <p>All categories · {availability}</p>
+              {current && mix && <small>{mix}</small>}
+              {nextReview}
+            </>
+          )}
           {rounds.length > 1 && (
             <details className="study-other">
               <summary>{count(rounds.length - 1, 'other saved set')}</summary>
-              {rounds.slice(1).map(bookmark)}
+              {rounds.slice(1).map((r) => (
+                <article className="study-bookmark" key={r.id}>
+                  <div>
+                    <h3>{setName(r)}</h3>
+                    {savedStatus(r)}
+                  </div>
+                  <button className="secondary" onClick={() => open(r.id, r.independent)}>
+                    Resume
+                  </button>
+                </article>
+              ))}
             </details>
           )}
         </section>
-      )}
-      <section className="study-builder">
+        <section>
+          <h2>Overall progress</h2>
+          <Bar stages={s} />
+          <small>
+            {s.longer} of {total} cards at long intervals
+          </small>
+          <details className="study-day">
+            <summary>{count(data.today_recalls + data.today_actions, 'answer')} today · View details</summary>
+            <ul className="study-legend">
+              <li>
+                <i className="fresh" />
+                {s.fresh} new
+              </li>
+              <li>
+                <i className="learning" />
+                {s.learning} learning
+              </li>
+              <li>
+                <i className="longer" />
+                {s.longer} long interval
+              </li>
+            </ul>
+            <p>
+              {count(data.today_recalls, 'recall')} · {count(data.today_actions, 'check-in')}. Long-interval
+              recalls are scheduled at least 21 days apart.
+            </p>
+          </details>
+        </section>
+      </div>
+      {choosing && <dialog
+        ref={showChooser}
+        className="study-chooser"
+        aria-labelledby="study-chooser-title"
+        onClose={() => { setChoosing(false); setLabels(null); }}
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+        }}
+      >
         <header>
-          <h2>My study set</h2>
-          <button
-            className="text-button"
-            aria-expanded={sizing}
-            disabled={busy || !ready}
-            onClick={() => setSizing(!sizing)}
-          >
-            Set size
-          </button>
+          <h2 id="study-chooser-title">Choose a set</h2>
+          <form method="dialog"><button className="text-button" disabled={busy}>Close</button></form>
         </header>
-        <p>
-          {labels === null ? 'All categories' : labels.join(' + ') || 'No categories selected'} ·{' '}
-          {current ? count(ready, 'prompt') + ' available' : 'Checking…'}
+        <p>Cards in any selected category count once.</p>
+        <fieldset disabled={busy}>
+          <legend className="visually-hidden">Categories in this set</legend>
+          <label>
+            <input
+              type="checkbox"
+              checked={labels === null}
+              ref={(el) => {
+                if (el) el.indeterminate = labels !== null && labels.length > 0;
+              }}
+              onChange={(e) => setLabels(e.target.checked ? null : [])}
+            />
+            All categories
+          </label>
+          {data.categories.map((c) => (
+            <label key={c.label}>
+              <input
+                type="checkbox"
+                checked={(labels ?? all).includes(c.label)}
+                onChange={() => toggle(c.label)}
+              />
+              {c.label}
+            </label>
+          ))}
+        </fieldset>
+        <p role="status">
+          {scopeName} · {availability}
         </p>
-        {sizing && ready > 0 && (
+        {current && ready > 0 && (
           <label className="study-size">
             Prompts in this set <output>{length}</output>
             <input
@@ -432,65 +548,18 @@ export function StudyDesk({
               min="1"
               max={Math.min(100, ready)}
               value={length}
+              disabled={busy}
               onChange={(e) => changeSize(Number(e.target.value))}
             />
           </label>
         )}
-        <button className="primary" disabled={busy || !current || !length} onClick={start}>
-          {length ? `Start ${length}-prompt set` : 'No prompts available'}
-        </button>
-        {current && mix && <small>{mix}</small>}
-        {current && !ready && data.next_review_at && <small>Next recall <time dateTime={data.next_review_at}>{new Date(data.next_review_at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time></small>}
-      </section>
-      {retry}
-      {all.length > 0 && (
-        <section className="study-categories">
-          <header>
-            <h2>Categories</h2>
-            <button
-              className="text-button"
-              aria-expanded={filtering}
-              onClick={() => setFiltering(!filtering)}
-            >
-              {filtering ? 'Done' : 'Filter study set'}
-            </button>
-          </header>
-          {filtering && (
-            <div className="study-filter-note">
-              <small>Cards in any selected category count once.</small>
-              {labels !== null && (
-                <button className="text-button" onClick={() => setLabels(null)}>
-                  Select all
-                </button>
-              )}
-            </div>
-          )}
-          <ul>
-            {data.categories.map((c) => (
-              <li key={c.label}>
-                <label>
-                  {filtering && (
-                    <input
-                      type="checkbox"
-                      disabled={busy}
-                      checked={labels === null || labels.includes(c.label)}
-                      onChange={() => toggle(c.label)}
-                    />
-                  )}
-                  <span>{c.label}</span>
-                  <span title={stageText(c)}>
-                    <span className="visually-hidden">{stageText(c)}</span>
-                    <Bar stages={c} />
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <button className="text-button study-browse" onClick={() => choose('browse')}>
-        Browse all cards
-      </button>
+        {nextReview}
+        {retry}
+        <footer>
+          {startButton}
+          {current && mix && <small>{mix}</small>}
+        </footer>
+      </dialog>}
     </section>
   );
 }

@@ -6,7 +6,7 @@ export default async function studySets(worker) {
   const { page, origin, id } = worker;
   const card = await resetRound(worker);
   await page.goto(origin + '/recall/');
-  const heading = page.getByRole('heading', { name: 'Overall progress' });
+  const heading = page.getByRole('heading', { name: 'Study library' });
   const legacy = page.getByRole('button', { name: 'Start round', exact: true });
   await heading.or(legacy).waitFor();
   assert(
@@ -14,7 +14,7 @@ export default async function studySets(worker) {
     'The target still serves the pre-study-set database. Run this scenario after installing habits_study_sets on the selected target.'
   );
   const button = (name) => page.getByRole('button', { name, exact: true });
-  await page.getByText('1 recall card across all categories').waitFor();
+  await page.getByText('1 recall card across 1 category').waitFor();
   await button('Browse all cards').click();
   await page.getByText('Worker card ' + id, { exact: true }).click();
   await button('Edit categories').click();
@@ -22,23 +22,22 @@ export default async function studySets(worker) {
   await button('Save categories').click();
   await page.getByText('Categories saved.').waitFor();
   await page.getByRole('link', { name: 'Habits home' }).click();
-  await page.getByText(/1 prompt available/).waitFor();
-  await button('Filter study set').click();
+  await page.locator('.library-summaries').getByText(/1 prompt available/).waitFor();
+  await button('Choose a set').click();
+  const dialog = page.getByRole('dialog');
   await page.getByRole('checkbox', { name: /Attention/ }).uncheck();
   await page.getByText(/Field notes · 1 prompt available/).waitFor();
   await page.getByRole('checkbox', { name: /Field notes/ }).uncheck();
-  await page.getByText(/0 prompts available/).waitFor();
-  assert(await button('No prompts available').isDisabled());
-  await button('Select all').click();
-  await button('Done').click();
-  await button('Set size').click();
+  await dialog.getByText(/0 prompts available/).waitFor();
+  assert(await dialog.getByRole('button',{name:'No prompts available'}).isDisabled());
+  await dialog.getByRole('checkbox', { name: 'All categories', exact: true }).check();
   assert.equal(await page.getByRole('slider').getAttribute('max'), '1');
-  await button('Start 1-prompt set').click();
+  await dialog.getByRole('button', { name: 'Start 1-prompt set' }).click();
   await button('Reveal answer').click();
   await button('Habits home').click();
   await page.getByText('Saved · 0 of 1 answered').waitFor();
   await page.reload();
-  await button('Resume').click();
+  await button('Resume set').click();
   await page.getByText('Fixture answer', { exact: true }).waitFor();
   await button('Hide answer').waitFor();
   await gradeRound(worker, card, true);
