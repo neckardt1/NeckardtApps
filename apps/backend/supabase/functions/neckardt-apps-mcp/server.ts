@@ -8,8 +8,9 @@ import { linkTool, getHabitPracticeLink } from "./apps/habit-practice/tools.ts";
 import { cardTools } from "./apps/habit-practice/cards.ts";
 import { taskTools } from "./apps/tasks/tools.ts";
 import { DataToolError, type DataRpc } from "./data-tool.ts";
+import { uploadPrivateSite } from "./apps/sites/tools.ts";
 
-const dataTools = [...cardTools, ...taskTools];
+const dataTools = [...cardTools, ...taskTools, uploadPrivateSite];
 const path = "/neckardt-apps-mcp";
 const metadataPath = path + "/.well-known/oauth-protected-resource";
 const website = "https://apps.neckardt.com";

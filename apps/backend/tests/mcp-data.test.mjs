@@ -186,6 +186,8 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     assert.deepEqual(await list(await token(muse,a,existingSession)),["get_habit_practice_link","get_cards","create_cards"]);
     const receipts = (await db.query("select receipt from neckardt_mcp.session_apps where session_id=$1",[existingSession])).rows;
     assert.equal(receipts[0].receipt,existingReceipt);
+    const upload = {slug:"garden",title:"Garden",html:"<p>Private home</p>",
+      pages:[{path:"beds/herbs",title:"Herbs",html:"<p>Private herbs</p>"}]};
     const accounts = [];
     for (const [i,user] of users.entries()) {
       const client = [muse,suite.client_id][i], session = randomUUID(), browser = randomUUID(), grant = randomUUID();
@@ -203,18 +205,49 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       const before = await token(client,user,session);
       assert.deepEqual(await list(before),["get_habit_practice_link"]);
       await denied(before,"list_tasks",{});
+      await denied(before,"upload_private_site",upload);
       await manage("select public.neckardt_mcp_allow_apps($1,$2,$3,$4,$5,$6)",
         [client,session,grant,option.granted_at,option.callback_url,option.apps]);
       assert.deepEqual(await list(before),["get_habit_practice_link"]);
       const bearer = await token(client,user,session,undefined,"token_refresh");
-      assert.deepEqual(await list(bearer),["get_habit_practice_link",...all]);
+      assert.deepEqual(await list(bearer),["get_habit_practice_link",...all,"upload_private_site"]);
       const {lists} = await ok(bearer,"list_tasks");
       assert.deepEqual(lists.map(l=>l.kind),["private"]);
       const card = {id:randomUUID(),front:"Private fixture?",back:"Private answer"};
       await ok(bearer,"create_cards",{approved_exact_wording:true,items:[{kind:"fact",card}]});
-      accounts.push({bearer,card,list:lists[0].id});
+      accounts.push({bearer,card,list:lists[0].id,manage});
     }
     const [first,second] = accounts;
+    const [owner, viewer] = users;
+    const share = "select public.manage_site_viewers($1,$2,$3) as ids";
+    const pages = "select path,html from public.site_pages where site_slug=$1 order by path";
+    const setAccess = (account, action, id=null) => account.manage(share,[upload.slug,action,id]);
+    await schemaDenied("upload_private_site",{...upload,owner_id:viewer});
+    await schemaDenied("upload_private_site",{...upload,viewers:[viewer]});
+    await denied(wa,"upload_private_site",upload);
+    assert.deepEqual(await ok(first.bearer,"upload_private_site",upload),{url:"https://apps.neckardt.com/sites/garden"});
+    assert.deepEqual(await setAccess(first,"list"),[{ids:[]}]);
+    assert.deepEqual(await second.manage(pages,[upload.slug]),[]);
+    await denied(second.bearer,"upload_private_site",{...upload,html:"Collision"});
+    await denied(first.bearer,"upload_private_site",{...upload,slug:"duplicate-path",pages:[...upload.pages,...upload.pages]});
+    assert.deepEqual(await first.manage("select slug from public.sites where slug='duplicate-path'"),[]);
+    const anonUser = randomUUID();
+    await db.query("insert into auth.users(id,is_anonymous) values($1,true)",[anonUser]);
+    for (const id of [anonUser,randomUUID(),owner])
+      await assert.rejects(setAccess(first,"grant",id),{code:"22023"});
+    assert.deepEqual(await setAccess(first,"grant",viewer),[{ids:[viewer]}]);
+    assert.deepEqual(await setAccess(first,"grant",viewer),[{ids:[viewer]}]);
+    assert.deepEqual(await second.manage(pages,[upload.slug]),[{path:"",html:upload.html},{path:upload.pages[0].path,html:upload.pages[0].html}]);
+    for (const action of ["list","grant","revoke"])
+      await assert.rejects(setAccess(second,action,owner),{code:"42501"});
+    await assert.rejects(second.manage("update public.site_pages set html='Changed' where site_slug=$1",[upload.slug]),{code:"42501"});
+    assert.deepEqual(await setAccess(first,"revoke",viewer),[{ids:[]}]);
+    assert.deepEqual(await second.manage(pages,[upload.slug]),[]);
+    await db.query("delete from neckardt_mcp.account_apps where client_id=$1 and app='sites'",[muse]);
+    await denied(first.bearer,"upload_private_site",{...upload,slug:"after-revoke"});
+    assert.deepEqual(await ok(second.bearer,"upload_private_site",{slug:"second",title:"Second",html:"Home"}),
+      {url:"https://apps.neckardt.com/sites/second"});
+    assert.deepEqual(await first.manage(pages,["second"]),[]);
     assert.notEqual(first.list,second.list);
     assert.deepEqual((await ok(second.bearer,"get_cards",{ids:[first.card.id]})).cards,[]);
     await denied(second.bearer,"create_task",{list_id:first.list,request_id:randomUUID(),

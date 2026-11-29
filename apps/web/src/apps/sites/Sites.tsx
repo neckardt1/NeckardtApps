@@ -1,21 +1,23 @@
 import { useEffect, useState } from "react";
+import { SiteSharing } from "./SiteSharing";
 import { Link, useParams } from "react-router";
 import { readPublicSupabaseConfig } from "../../shell/browser-auth.mts";
 import { getSiteClient } from "../../shell/site-client.ts";
 import { useSiteSession } from "../../shell/session.tsx";
 
 declare const __SITE_PUBLIC_CONFIG__: unknown;
-type View = { title: string; links: { href: string; title: string }[]; html?: string; message?: string };
+type View = { title: string; links: { href: string; title: string; ownedSlug?: string }[]; html?: string; message?: string };
 const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
 const frameHead = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1">`;
 
-async function load(slug: string | undefined, path: string): Promise<View> {
+async function load(slug: string | undefined, path: string, userId: string): Promise<View> {
   const config = readPublicSupabaseConfig(__SITE_PUBLIC_CONFIG__);
   if (!config) throw new Error("Missing configuration");
   const client = getSiteClient(config);
   if (!slug) {
-    const { data } = await client.from("sites").select("slug,title").order("title").throwOnError();
-    return { title: "Private sites", links: data.map(site => ({ href: "/sites/" + site.slug, title: site.title })),
+    const { data } = await client.from("sites").select("slug,title,owner_id").order("title").throwOnError();
+    return { title: "Private sites", links: data.map(site => ({ href: "/sites/" + site.slug, title: site.title,
+      ownedSlug: site.owner_id === userId ? site.slug : undefined })),
       message: data.length ? undefined : "Your sites and sites shared with you will appear here." };
   }
   const base = "/sites/" + slug;
@@ -31,22 +33,24 @@ async function load(slug: string | undefined, path: string): Promise<View> {
   ] };
 }
 
-function SiteContent({ slug, path }: { slug?: string; path: string }) {
+function SiteContent({ slug, path, userId }: { slug?: string; path: string; userId: string }) {
   const [view, setView] = useState<View | null>(null);
   const { isCurrent } = useSiteSession();
   useEffect(() => {
     let active = true;
     const show = (result: View) => { if (active && isCurrent()) setView(result); };
-    load(slug, path).then(show, () => show({ title: "Couldn’t load sites", links: [], message: "Reload to try again." }));
+    load(slug, path, userId).then(show, () => show({ title: "Couldn’t load sites", links: [], message: "Reload to try again." }));
     return () => { active = false; };
-  }, [slug, path, isCurrent]);
+  }, [slug, path, userId, isCurrent]);
   if (!view) return <p role="status">Loading…</p>;
   return <>
     <h1>{view.title}</h1>
     {view.message && <p>{view.message}</p>}
     {view.links.length > 0 && <nav aria-label="Site navigation"><ul>
-      {view.links.map(link => <li key={link.href}><Link to={link.href}>{link.title}</Link></li>)}
+      {view.links.map(link => <li key={link.href}><Link to={link.href}>{link.title}</Link>{" "}
+        {link.ownedSlug && <SiteSharing slug={link.ownedSlug} title={link.title} />}</li>)}
     </ul></nav>}
+    {!slug && <details><summary>Your account ID for receiving shares</summary><code>{userId}</code></details>}
     {view.html !== undefined && <iframe sandbox="" referrerPolicy="no-referrer" title={view.title}
       style={{ width: "100%", height: "75dvh", border: 0, background: "Canvas" }} srcDoc={frameHead + view.html} />}
   </>;
@@ -58,7 +62,7 @@ export function Sites() {
   const path = (rest ?? "").replace(/\/+$/, "");
   return <section className="launcher">
     {session.status === "signed-in" && session.user
-      ? <SiteContent key={JSON.stringify([session.user.id, slug, path])} slug={slug} path={path} />
+      ? <SiteContent key={JSON.stringify([session.user.id, slug, path])} slug={slug} path={path} userId={session.user.id} />
       : <><h1>Private sites</h1><p>{session.status === "loading" ? "Checking your session…" :
         session.status === "unavailable" ? "Account sign-in is unavailable." : "Sign in under Account to open your private sites."}</p></>}
   </section>;

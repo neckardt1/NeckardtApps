@@ -34,7 +34,7 @@ the account profile, including email, to the OAuth client, even for `openid` alo
      returning client_id, app;
    ```
 
-   Verify the returned ID and offers. Select the apps authorized for that integration.
+   Verify the returned ID and offers. Select the apps authorized for that integration. The optional `sites` offer enables private-site uploads after consent.
    An owner-bound client or an offer with a specific `owner_id` retains its account scope.
    `scopes` sets the exact expanded identity bundle the client may request in addition to
    `openid`. ChatGPT also supports `openid email offline_access` and its existing Dot event
