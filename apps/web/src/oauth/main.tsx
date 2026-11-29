@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { Database } from '@neckardt/backend/database';
 import { createClient, type OAuthGrant } from '@supabase/supabase-js';
 import type { PublicSupabaseConfig } from '../shell/browser-auth.mts';
-import { clientPolicy, decide, openRequest, readAuthorizationId, signIn } from './flow';
+import { clientPolicy, decide, openRequest, readAuthorizationId, scopeDescriptions, signIn } from './flow';
 import '../shell/shell.css';
 import './consent.css';
 
@@ -22,11 +22,6 @@ const id = readAuthorizationId(location.search);
 const manage = location.search === '?manage';
 
 type ConnectionOption = Database['public']['Functions']['neckardt_mcp_connection_options']['Returns'][number];
-const scopeDescriptions: Record<string, string> = {
-  habit_cards: 'Read Habit Practice card prompts, answers, pair links, status and due dates. Create cards after you approve their exact wording.',
-  tasks: 'Read, create, edit and complete tasks in your Private and available Household lists, and change your personal Focus. Household changes are shared with its members.',
-};
-
 function Consent() {
   const [grants, setGrants] = useState<OAuthGrant[] | null>(null);
   const [options, setOptions] = useState<ConnectionOption[]>([]);
@@ -76,6 +71,12 @@ function Consent() {
     // Require a fresh request after an ambiguous response rather than submitting the decision twice.
     setRequest(null);
     const returnTo = await decide(client.auth.oauth, request.authorization_id, request.redirect_uri, action);
+    if (action === 'approve' && request.kind === 'suite' && request.apps.length) {
+      const { error } = await client.rpc('neckardt_mcp_request_apps', {
+        p_request: request.authorization_id, p_client: request.client.id, p_callback: request.redirect_uri, p_allow: request.apps,
+      });
+      if (error) throw new Error('App access could not be confirmed. Open Manage connections to disconnect this grant, then start Connect again.');
+    }
     window.location.replace(returnTo);
   }
 
@@ -89,7 +90,7 @@ function Consent() {
         {options.filter(option => option.client_id === grant.client.id).map(option =>
           <div key={option.session_id}>
             <p>Session started {new Date(option.connected_at).toLocaleString()} · {option.callback_url}</p>
-            <p>Allow current and future tools within these permissions:</p>
+            <p>{option.approved ? 'Approved app permissions' : 'Review the app permissions for this connection'}</p>
             <ul>{option.apps.map(app => <li key={app}>{scopeDescriptions[app] ?? 'Unrecognized app permission'}</li>)}</ul>
             {option.approved ? <p>App access allowed. Available after this connection refreshes its token.</p> :
               <button className="account-action" type="button" disabled={busy || !option.apps.every(app => Object.hasOwn(scopeDescriptions, app))}
@@ -119,6 +120,10 @@ function Consent() {
             {request.kind === 'suite' ? <>
               <p>{request.name} can get the link to Habit Practice.</p>
               {request.permissions.map(permission => <p key={permission}>{permission}</p>)}
+              {request.apps.length > 0 && <>
+                <p>Allow {request.name} to use these app permissions for this connection:</p>
+                <ul>{request.apps.map(app => <li key={app}>{scopeDescriptions[app]}</li>)}</ul>
+              </>}
               {request.subscriptions && <p>You can subscribe in your chat to receive counts from new rounds. If you enable card details, that chat receives card names, prompts, answers, grades and due dates until you unsubscribe.</p>}
               <p>{request.name} can also read your Supabase account profile, including your email and any profile details saved there.</p>
               {request.scope.split(' ').includes('email') && <p>The identity grant includes your email address and its verification status.</p>}

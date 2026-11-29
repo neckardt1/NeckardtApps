@@ -32,6 +32,7 @@ function fixture(options: { loginId?: string; anonymous?: boolean; authorization
       if (url.pathname === '/rest/v1/rpc/neckardt_mcp_client') {
         return Response.json(options.policy ? [options.policy] : []);
       }
+      if (url.pathname.endsWith('/rpc/neckardt_mcp_request_apps')) return Response.json([]);
       if (url.pathname === endpoint && init?.method === 'GET') return Response.json(options.authorization ?? details);
       if (url.pathname === endpoint + '/consent' && init?.method === 'POST') {
         return Response.json({ redirect_url: options.redirect ?? callback + '?state=fake&code=fixture' });
@@ -132,7 +133,7 @@ describe('suite authorization', () => {
     const request = await openRequest(client, id, limits, user.email, 'fixture');
     expect(request.name).toBe(policy.display_name);
     expect(request.subscriptions).toBe(false);
-    expect(calls.at(-1)).toEqual({ path: '/rest/v1/rpc/neckardt_mcp_client',
+    expect(calls.at(-2)).toEqual({ path: '/rest/v1/rpc/neckardt_mcp_client',
       body: { requested_user: userId, requested_client: suiteId, requested_scope: scope } });
     await decide(client.auth.oauth, id, callback, 'approve');
     expect(calls.at(-1)?.body).toEqual({ action: 'approve' });

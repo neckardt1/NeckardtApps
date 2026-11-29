@@ -11,6 +11,11 @@ const dataPermissions = {
   set_task_focus: "Change your personal Focus choices for visible tasks.",
 } as const;
 
+export const scopeDescriptions: Record<string, string> = {
+  habit_cards: 'Read Habit Practice card prompts, answers, pair links, status and due dates. Create cards after you approve their exact wording.',
+  tasks: 'Read, create, edit and complete tasks in your Private and available Household lists, and change your personal Focus. Household changes are shared with its members.',
+};
+
 export type Canary = { clientId: string; callback: string; userDigest: string };
 type Client = SupabaseClient<Database>;
 type OAuth = Client['auth']['oauth'];
@@ -60,7 +65,7 @@ export async function openRequest(client: Client, id: string, canary: Canary, em
   const { data, error } = await client.auth.oauth.getAuthorizationDetails(id);
   if (error || !data) throw new Error('This request has expired or is unavailable. Start a new connection.');
   // Previous consent returns just a code redirect, without the client ID needed to verify its destination.
-  if ('redirect_url' in data) throw new Error('You already granted access. Disconnect that app in Manage connections, then reconnect.');
+  if ('redirect_url' in data) throw new Error('This app already has an OAuth grant. Open Manage connections to review app access for an existing session, or disconnect and reconnect to start a new one.');
   const mismatch = 'This request does not match a registered connection.';
   if (data.authorization_id !== id || data.user.id !== user.id || !uuid.test(data.client.id)) throw new Error(mismatch);
   if (data.client.id === canary.clientId) {
@@ -77,7 +82,12 @@ export async function openRequest(client: Client, id: string, canary: Canary, em
     if (!Object.hasOwn(dataPermissions, name)) throw new Error(mismatch);
     return dataPermissions[name as keyof typeof dataPermissions];
   });
-  return { ...data, kind: 'suite' as const, name: policy.display_name, subscriptions: policy.subscriptions, permissions };
+  const { data: apps, error: appError } = await client.rpc('neckardt_mcp_request_apps', {
+    p_request: id, p_client: data.client.id, p_callback: data.redirect_uri,
+  });
+  if (appError || !apps || !apps.every(app => Object.hasOwn(scopeDescriptions, app)))
+    throw new Error('Could not verify the requested app permissions. Start a new connection.');
+  return { ...data, apps, kind: 'suite' as const, name: policy.display_name, subscriptions: policy.subscriptions, permissions };
 }
 
 export async function decide(oauth: OAuth, id: string, callback: string, action: Action) {
