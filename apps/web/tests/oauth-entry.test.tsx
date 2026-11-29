@@ -38,9 +38,10 @@ const snapshot = (storage: Storage) => Object.fromEntries(
 test.each([
   { kind: 'canary', scope: 'openid' },
   { kind: 'suite', scope: 'openid', subscriptions: false },
+  { kind: 'suite', scope: 'openid', decision: 'deny' },
   { kind: 'suite', scope: 'openid email offline_access', subscriptions: true },
   { kind: 'suite', scope: 'openid', data_tools: ['get_cards', 'complete_task'] }
-])('the $kind entry explains and approves $scope while preserving Account identity', async ({ kind, scope, subscriptions = false, data_tools = [] }) => {
+])('the $kind entry explains and approves $scope while preserving Account identity', async ({ kind, scope, subscriptions = false, data_tools = [], decision = 'approve' }) => {
   const name = data_tools.length ? 'Data fixture' : subscriptions ? 'ChatGPT' : 'Muse';
   vi.resetModules();
   const { getSiteClient } = await import('../src/shell/site-client');
@@ -57,6 +58,8 @@ test.each([
   const canaryCallback = 'https://chat.example.invalid/canary';
   const suiteCallback = 'https://chat.example.invalid/suite';
   const callback = kind === 'suite' ? suiteCallback : canaryCallback;
+  const offeredApps = kind === 'suite' && !data_tools.length ? ['habit_cards','tasks'] : [];
+  const destination = callback + (decision === 'approve' ? '?code=synthetic-code&state=synthetic-state' : '?error=access_denied&state=synthetic-state');
   const authKey = 'sb-abcdefghijklmnopqrst-auth-token';
   const roundKey = `recall.round.v2.${config.url}.${account.id}`;
   const pending: Round = {
@@ -95,13 +98,18 @@ test.each([
       expect(body).toEqual({ requested_client: clientId, requested_user: member.id, requested_scope: scope });
       return Response.json([{ display_name: name, callback_url: suiteCallback, subscriptions, data_tools }]);
     }
+    if (url.pathname.endsWith('/rpc/neckardt_mcp_request_apps')) {
+      expect(body).toEqual({ p_request: authorizationId, p_client: clientId, p_callback: callback,
+        ...(body.p_allow ? { p_allow: offeredApps } : {}) });
+      return Response.json(offeredApps);
+    }
     if (url.pathname === `/auth/v1/oauth/authorizations/${authorizationId}` && init?.method === 'GET') {
       return Response.json({ authorization_id: authorizationId, user: member, client: { id: clientId, name: kind === 'suite' ? 'Neckardt Apps MCP' : 'Synthetic canary' },
         scope, redirect_uri: callback });
     }
     if (url.pathname === `/auth/v1/oauth/authorizations/${authorizationId}/consent` && init?.method === 'POST') {
-      expect(body).toEqual({ action: 'approve' });
-      return Response.json({ redirect_url: `${callback}?code=synthetic-code&state=synthetic-state` });
+      expect(body).toEqual({ action: decision });
+      return Response.json({ redirect_url: destination });
     }
     throw Error('Unexpected network request in synthetic OAuth entry test');
   });
@@ -121,7 +129,7 @@ test.each([
   form.querySelector<HTMLInputElement>('[name="password"]')!.value = 'synthetic-consent-password';
   await act(async () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(calls).toHaveLength(kind === 'suite' ? 3 : 2));
+    await vi.waitFor(() => expect(calls).toHaveLength(kind === 'suite' ? 4 : 2));
   });
   expect(host.textContent).toContain('Allow access?');
   expect(host.textContent).toContain(member.email);
@@ -133,19 +141,23 @@ test.each([
   if (kind === 'suite') expect(host.querySelector('strong')?.textContent).toBe(name);
   expect(host.textContent?.includes('Read your Habit Practice prompts')).toBe(data_tools.includes('get_cards'));
   expect(host.textContent?.includes('Complete tasks in your Private')).toBe(data_tools.includes('complete_task'));
+  expect(host.textContent?.includes('Household changes are shared')).toBe(offeredApps.length > 0);
+  expect(host.textContent?.includes('approve their exact wording')).toBe(offeredApps.length > 0);
   expect(calls.map(call => call.path)).toEqual([
     '/auth/v1/token?grant_type=password', `/auth/v1/oauth/authorizations/${authorizationId}`,
-    ...(kind === 'suite' ? ['/rest/v1/rpc/neckardt_mcp_client'] : [])
+    ...(kind === 'suite' ? ['/rest/v1/rpc/neckardt_mcp_client','/rest/v1/rpc/neckardt_mcp_request_apps'] : [])
   ]);
   expect(redirect).not.toHaveBeenCalled();
   expect(snapshot(localStorage)).toEqual(localBefore);
   expect(snapshot(sessionStorage)).toEqual(sessionBefore);
-  const allow = [...host.querySelectorAll('button')].find(button => button.textContent === 'Allow')!;
+  const allow = [...host.querySelectorAll('button')].find(button => button.textContent === (decision === 'approve' ? 'Allow' : 'Deny'))!;
   await act(async () => {
     allow.click();
-    await vi.waitFor(() => expect(redirect).toHaveBeenCalledExactlyOnceWith(`${callback}?code=synthetic-code&state=synthetic-state`));
+    await vi.waitFor(() => expect(redirect).toHaveBeenCalledExactlyOnceWith(destination));
   });
-  expect(calls).toHaveLength(kind === 'suite' ? 4 : 3);
+  const saved = calls.filter(call => call.path.endsWith('/rpc/neckardt_mcp_request_apps') && Object.hasOwn(call.body as object, 'p_allow'));
+  expect(saved).toHaveLength(offeredApps.length && decision === 'approve' ? 1 : 0);
+  if (saved.length) expect(saved[0]).toBe(calls.at(-1));
   expect((await normalClient.auth.getSession()).data.session?.user.id).toBe(account.id);
   expect(observed.mock.calls.every(([user]) => user?.id === account.id)).toBe(true);
   const consentClient = captured.clients.find(client => client !== normalClient)!;

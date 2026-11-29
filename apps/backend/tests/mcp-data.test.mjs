@@ -11,7 +11,10 @@ test("signed suite MCP requests use the registered tools and isolated app data",
   t.after(() => db.close());
   await db.exec(`
     create role anon; create role authenticated; create role supabase_auth_admin; create role service_role;
-    create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
+    create schema auth;
+    create table auth.oauth_authorizations(id uuid primary key, authorization_id text unique, status text,
+      client_id uuid, user_id uuid, redirect_uri text, scope text default 'openid', expires_at timestamptz default now()+interval '3 minutes');
+    create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
     create function auth.uid() returns uuid stable language sql as $$
       select (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid
     $$;
@@ -23,6 +26,8 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       granted_at timestamptz default date_trunc('milliseconds',now()), revoked_at timestamptz);
     grant usage on schema auth to authenticated, supabase_auth_admin;
     grant select on auth.oauth_clients to supabase_auth_admin;
+    grant delete on auth.oauth_authorizations to supabase_auth_admin;
+    grant select (id) on auth.oauth_authorizations to supabase_auth_admin;
   `);
   const migrations = new URL("../supabase/migrations/", import.meta.url);
   const files = (await readdir(migrations)).filter(file => file.endsWith(".sql")).sort();
@@ -55,13 +60,14 @@ test("signed suite MCP requests use the registered tools and isolated app data",
   const keys = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), kid: "fixture" }] });
   // Use the hook's configured issuer to mint local fixture tokens. All transport and SQL run in process.
   const origin = "https://jjgepkhpvslqwzkquqaf.supabase.co";
-  async function token(client, sub, session = randomUUID(), issuedAt = Math.floor(Date.now()/1000), method = "oauth_provider/authorization_code") {
+  async function token(client, sub, session = randomUUID(), issuedAt = Math.floor(Date.now()/1000), method = "oauth_provider/authorization_code", consume) {
     const claims = { sub, client_id:client, iss:origin+"/auth/v1", aud:"authenticated", role:"authenticated",
       is_anonymous:false, scope:"openid", session_id:session };
     const issued = await db.transaction(async tx => {
       await tx.exec("set local role supabase_auth_admin");
       const result = await tx.query("select public.recall_canary_access_token_hook($1) as grant",
         [JSON.stringify({user_id:sub, authentication_method:method, claims})]);
+      if (consume) await tx.query("delete from auth.oauth_authorizations where id=$1",[consume]);
       return result.rows[0].grant;
     });
     assert.ok(issued.claims, JSON.stringify(issued.error));
@@ -180,7 +186,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     assert.deepEqual(await list(await token(client,a,session,undefined,"token_refresh")),[...link,"get_cards","create_cards"]);
   });
 
-  await t.test("shared integrations offer fresh accounts their own apps after session consent", async () => {
+  await t.test("Connect approves only the displayed apps for the exchanged code and isolates both accounts", async () => {
     const users = [randomUUID(),randomUUID()];
     await db.query("insert into auth.users(id) values ($1),($2)",users);
     assert.deepEqual(await list(await token(muse,a,existingSession)),["get_habit_practice_link","get_cards","create_cards"]);
@@ -197,16 +203,31 @@ test("signed suite MCP requests use the registered tools and isolated app data",
           sub:user,aud:"authenticated",role:"authenticated",is_anonymous:false,session_id:browser})]);
         return (await tx.query(sql,args)).rows;
       });
-      const [option] = await manage("select * from public.neckardt_mcp_connection_options()");
-      assert.equal(option.client_id,client); assert.deepEqual(option.apps,["habit_cards","tasks"]);
-      assert.equal(option.approved,false);
-      const before = await token(client,user,session);
-      assert.deepEqual(await list(before),["get_habit_practice_link"]);
-      await denied(before,"list_tasks",{});
-      await manage("select public.neckardt_mcp_allow_apps($1,$2,$3,$4,$5,$6)",
-        [client,session,grant,option.granted_at,option.callback_url,option.apps]);
-      assert.deepEqual(await list(before),["get_habit_practice_link"]);
-      const bearer = await token(client,user,session,undefined,"token_refresh");
+      const request = randomUUID(), otherRequest = randomUUID();
+      const [{callback_url}] = (await db.query("select callback_url from neckardt_mcp.clients where client_id=$1",[client])).rows;
+      const input = [request,client,callback_url];
+      const apps = ["habit_cards","tasks"];
+      const review = "select public.neckardt_mcp_request_apps($1,$2,$3) as apps";
+      const allow = "select public.neckardt_mcp_request_apps($1,$2,$3,$4)";
+      await db.query(`insert into auth.oauth_authorizations(id,authorization_id,status,client_id,user_id,redirect_uri)
+        values ($1::uuid,$1::uuid::text,'pending',$3,$4,$5),($2::uuid,$2::uuid::text,'pending',$3,$4,$5)`,[request,otherRequest,client,user,callback_url]);
+      assert.deepEqual((await manage(review,input))[0].apps,apps);
+      await assert.rejects(manage(allow,[...input,apps]),{code:"PT409"});
+      await assert.rejects(manage(review,[request,client,callback_url+"other"]),{code:"PT409"});
+      await db.transaction(async tx => {
+        await tx.query("update auth.oauth_authorizations set status='approved' where id=$1",[request]);
+        await tx.query("update auth.oauth_consents set granted_at=now() where id=$1",[grant]);
+      });
+      await assert.rejects(manage(allow,[...input,["tasks"]]),{code:"PT409"});
+      await manage(allow,[...input,apps]);
+      // A simultaneous exchange by this same recipient cannot inherit the click.
+      const otherSession = randomUUID();
+      await db.query("insert into auth.sessions(id,user_id,oauth_client_id) values($1,$2,$3)",[otherSession,user,client]);
+      const narrow = await token(client,user,otherSession,undefined,undefined,otherRequest);
+      assert.deepEqual(await list(narrow),["get_habit_practice_link"]);
+      const bearer = await token(client,user,session,undefined,undefined,request);
+      assert.deepEqual(await list(await token(client,user,session,undefined,"token_refresh")),["get_habit_practice_link",...all]);
+      assert.deepEqual(await list(narrow),["get_habit_practice_link"]);
       assert.deepEqual(await list(bearer),["get_habit_practice_link",...all]);
       const {lists} = await ok(bearer,"list_tasks");
       assert.deepEqual(lists.map(l=>l.kind),["private"]);
