@@ -16,8 +16,8 @@ Before invoking `create_cards`, show the exact full batch privately and get appr
 A client passes `approved_exact_wording: true` to attest to that conversation. The server validates the
 batch and verifies the owner and saved content in the transaction. Preserve the same IDs on retry.
 
-Data access on an existing OAuth registration is scoped to the account and the apps approved in
-Manage connections. The Edge function relays the verified client, subject, session and signed approval
+App-data access is scoped to the account, OAuth session and permissions the user approved
+during Connect or in Manage connections. The Edge function relays the verified client, subject, session and signed approval
 receipts to a service-only RPC. Each app enforces card ownership or task list membership. See the
 [consent and registration guide](../../../../web/src/oauth/README.md).
 

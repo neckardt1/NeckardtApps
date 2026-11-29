@@ -43,7 +43,9 @@ test("the suite MCP resource requires a signed grant for its own audience and OA
   await t.test("a fresh client can initialize and discover the protected link tool", async () => {
     const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {},
       clientInfo: { name: "suite-test", version: "1" } });
-    assert.equal((await init.json()).result.serverInfo.name, "neckardt-apps-mcp");
+    const initialized = (await init.json()).result;
+    assert.equal(initialized.serverInfo.name, "neckardt-apps-mcp");
+    assert.match(initialized.instructions, /https:\/\/apps\.neckardt\.com\/oauth\/consent\/\?manage/);
     const { result } = await (await rpc("tools/list", {})).json();
     assert.deepEqual(result.tools.map(tool => tool.name), [call.name]);
     assert.deepEqual(result.tools[0]._meta.securitySchemes, [{ type: "oauth2", scopes: ["openid"] }]);

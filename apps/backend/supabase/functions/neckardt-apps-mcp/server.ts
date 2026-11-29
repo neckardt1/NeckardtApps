@@ -52,7 +52,8 @@ export function createHandler(projectUrl: string, testKeys?: JWTVerifyGetKey, ev
     const allowedEvents = authenticated && !authenticated.subscriptions ? undefined : events;
     const advertised = allowedEvents ? capabilities : { tools: {} };
     const server = new Server({ name: "neckardt-apps-mcp", version: "0.1.0", websiteUrl: website },
-      { capabilities: advertised });
+      { capabilities: advertised, instructions: "If someone asks for app tools missing from their connection, direct them to " +
+        website + "/oauth/consent/?manage to review the app permissions offered for that session." });
     server.fallbackRequestHandler = async (req: JSONRPCRequest) => {
       if (req.method === "server/discover")
         return { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: advertised };
