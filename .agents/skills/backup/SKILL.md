@@ -3,6 +3,8 @@ name: backup
 description: Capture every local table across the NeckardtApps database and verify the row snapshot in private Drive.
 ---
 
+Only an authorized private backup operator may capture rows, handle credentials, download prior snapshots or inspect their payloads. General Codex tasks may use synthetic fixtures and the operator's safe status output. They must stop and request the operator when a step requires private backup content, including during retention checks. For a Live Beta release, use the [database release runner](../../../ops/README.md).
+
 Use the most recent successful production Pages commit. The SQL path captures table rows across all non-system schemas, including Auth and Storage metadata. PostgreSQL catalogs, views, sequence state, schema definitions, roles and object-storage file contents are outside the row snapshot. Use matching database definitions for recovery. Foreign tables cause an explicit failure.
 
 1. Confirm the hosted project from the repo's public config. Verify the Drive destination is the owner's private My Drive or a private folder there **before upload**. Auth and other managed schemas may include credentials. Keep results and temporary files private and out of Git, logs and chat.
