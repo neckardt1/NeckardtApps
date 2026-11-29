@@ -68,7 +68,9 @@ test('actual V1 and V2 clients preserve unsupported cached grades and replay sup
   let forbidFetch: ReturnType<typeof vi.spyOn> | undefined;
   try {
     await db.exec(`create role anon nologin; create role authenticated nologin; create role service_role nologin; create role supabase_auth_admin nologin;
-      create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
+      create schema auth;
+      create table auth.oauth_authorizations(id uuid primary key);
+      create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
       create function auth.uid() returns uuid stable language sql as $$
         select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
       $$; grant usage on schema auth to anon,authenticated,service_role;`);

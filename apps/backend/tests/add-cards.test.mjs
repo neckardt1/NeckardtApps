@@ -9,7 +9,9 @@ test("approved batches are atomic, owner-scoped and replayable against the migra
   const db = new PGlite();
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role;
-      create role supabase_auth_admin; create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
+      create role supabase_auth_admin; create schema auth;
+      create table auth.oauth_authorizations(id uuid primary key);
+      create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
       create function auth.uid() returns uuid stable language sql as $$select null::uuid$$;
       grant usage on schema auth to anon, authenticated, service_role;`);
     const dir = new URL("../supabase/migrations/", import.meta.url);

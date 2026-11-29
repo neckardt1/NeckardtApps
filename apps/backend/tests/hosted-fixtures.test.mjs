@@ -48,6 +48,7 @@ test("only disposable users can reset and expire, preserving other owners and th
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
       create schema auth;
+      create table auth.oauth_authorizations(id uuid primary key);
       create table auth.users(id uuid primary key, email text, raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at timestamptz,
         is_anonymous boolean not null default false);
       create function auth.uid() returns uuid language sql stable as $$
