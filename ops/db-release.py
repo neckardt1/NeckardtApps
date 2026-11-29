@@ -61,11 +61,15 @@ def migration_files(sha):
     return files
 
 
-def uses_live_baseline(cfg):
+def live_project_endpoint(cfg):
     host = cfg["host"].lower().rstrip(".")
     direct = host == f"db.{LIVE_PROJECT}.supabase.co"
     pooler = host.endswith(".pooler.supabase.com") and cfg["user"].endswith("." + LIVE_PROJECT)
-    if direct or pooler:
+    return direct or pooler
+
+
+def uses_live_baseline(cfg):
+    if live_project_endpoint(cfg):
         require(cfg["database"] == "postgres" and int(cfg["port"]) == 5432,
                 "Use the verified project session endpoint")
         return True
@@ -179,24 +183,54 @@ def docker_command():
 
 
 @contextmanager
-def sandbox(docker, image):
+def sandbox(docker, image, *, supabase=False):
     require(re.fullmatch(r"(?:[\w./:-]+@)?sha256:[0-9a-f]{64}", image),
             "Rehearsal needs a locally available, digest-pinned PostgreSQL image")
     name = "neckardt-rehearsal-" + uuid4().hex
+    command = []
+    server = '[ "$(cat /proc/1/comm)" = postgres ]'
+    locale = []
+    if supabase:
+        command = ["postgres", "-D", "/etc/postgresql", "-c", "cron.database_name=rehearsal",
+                   "-c", "cron.launch_active_jobs=off"]
+        server = server + ' || [ "$(basename "$(readlink /proc/1/exe)")" = .postgres-wrapped ]'
+        locale = ["--locale-provider=icu", "--icu-locale=en_US.UTF-8", "--locale=en_US.UTF-8"]
     run("Create isolated Rehearsal", [*docker, "create", "--pull=never", "--name", name,
         "--network=none", "--log-driver=none", "--tmpfs", "/var/lib/postgresql/data",
-        "-e", "PGDATA=/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image])
+        "-e", "PGDATA=/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image, *command])
     prefix = [*docker, "exec", "-i", "--user", "postgres", name]
     try:
         run("Start Rehearsal", [*docker, "start", name])
         # The official entrypoint starts a temporary server during initialization.
         run("Wait for Rehearsal", [*prefix, "sh", "-ec",
-            'i=0; until [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q; '
+            f'i=0; until {{ {server}; }} && pg_isready -q; '
             'do i=$((i+1)); [ "$i" -lt 90 ]; sleep 1; done'])
-        run("Create empty Rehearsal database", [*prefix, "createdb", "-T", "template0", "rehearsal"])
+        run("Create empty Rehearsal database", [*prefix, "createdb", "-T", "template0", *locale, "rehearsal"])
         yield name, prefix
     finally:
         run("Remove isolated Rehearsal", [*docker, "rm", "-fv", name])
+
+
+def restore_archive(prefix, dump, *, supabase=False):
+    restore = [*prefix, "pg_restore", "--exit-on-error", "--single-transaction", "--dbname=rehearsal"]
+    if supabase:
+        normal_role = ("select current_user = 'postgres' and not rolsuper from pg_roles "
+                       "where rolname = current_user")
+        require(query("Check migration role", prefix, "rehearsal", normal_role) == "t",
+                "Expected unprivileged rehearsal postgres")
+        admin = [*prefix, "env", "PGUSER=supabase_admin"]
+        # These roles are missing from the self-hosted image. They only own restored objects.
+        # Supautils requires event-trigger function owners to be superusers during replay.
+        query("Prepare local restore roles", admin, "postgres",
+              "create role supabase_realtime_admin nologin; "
+              "create role supabase_functions_admin nologin; alter role postgres superuser")
+        restore += ["--username=supabase_admin"]
+    with dump.open("rb") as stream:
+        run("Rehearsal restore", restore, stdin=stream)
+    if supabase:
+        query("Reset local migration role", admin, "postgres", "alter role postgres nosuperuser")
+        require(query("Verify migration role", prefix, "rehearsal", normal_role) == "t",
+                "Expected unprivileged rehearsal postgres")
 
 
 def check_sql(label, prefix, url, check, env=None):
@@ -237,6 +271,10 @@ def execute(args, state):
             "Release contains Supabase changes outside appended SQL migrations")
 
     cfg = json.loads((state / "config.json").read_text())
+    supabase = cfg.get("supabase_rehearsal", False)
+    require(type(supabase) is bool, "supabase_rehearsal must be a boolean")
+    require(args.command == "backup" or not live_project_endpoint(cfg) or supabase,
+            "Live Beta requires the Supabase rehearsal profile")
     host = cfg["host"]
     require(re.fullmatch(r"[a-zA-Z0-9.-]+", host), "Expected a single DNS host")
     url = "postgresql://{}@{}:{}/{}".format(quote(cfg["user"], safe=""), host,
@@ -276,11 +314,9 @@ def execute(args, state):
         source_cli = [cli, "--workdir", str(project)]
         push("Source", source_cli, url, pending, env)
         dump, digest = backup(state, base, url, env)
-        with sandbox(docker, cfg["image"]) as (name, prefix):
+        with sandbox(docker, cfg["image"], supabase=supabase) as (name, prefix):
             require(sha256(dump) == digest, "Backup checksum changed before restore")
-            with dump.open("rb") as stream:
-                run("Rehearsal restore", [*prefix, "pg_restore", "--exit-on-error",
-                    "--single-transaction", "--dbname=rehearsal"], stdin=stream)
+            restore_archive(prefix, dump, supabase=supabase)
             ledger("Restored", prefix, "rehearsal", before, pinned=pinned)
             check_sql("Restored data check", prefix, "rehearsal", restore_check)
             run("Copy CLI", [*docker, "cp", cli, name + ":/tmp/supabase"])
