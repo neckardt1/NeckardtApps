@@ -39,16 +39,16 @@ on conflict (opportunity_id) do nothing;
 
 ## Saved rounds and recovery
 
-Habits home opens on progress across all recall cards. New means there is no recorded review.
+Habits home opens on the study library. Each category shows its recall-card count and progress. New means there is no recorded review.
 A long-interval card has at least 21 days between its last review and next due date. The other
 reviewed cards are learning. Habit check-ins and today's answers have separate counts.
 
-The default study set combines all categories. **Filter study set** includes a card that matches
+The default study set combines all categories. Select a category or open **Choose a set** to include cards that match
 any selected category. The card and its FSRS schedule are shared across those categories. To assign
 categories, expand a card in **Browse all cards** and select **Edit categories**. Existing cards
 appear under Uncategorized until the owner assigns a label.
 
-**Set size** limits the total number of prompts, including eligible check-ins. Five is the initial
+The size in **Choose a set** limits the total number of prompts, including eligible check-ins. Five is the initial
 size. Each saved set keeps its original items and answer receipts. A new set draws from the
 remaining prompts. **Habits home** bookmarks the round. **End this set** releases its unanswered
 prompts and keeps its recorded answers. In the daily guide, **Skip for today** also releases the
