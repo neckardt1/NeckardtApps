@@ -198,7 +198,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
         return (await tx.query(sql,args)).rows;
       });
       const [option] = await manage("select * from public.neckardt_mcp_connection_options()");
-      assert.equal(option.client_id,client); assert.deepEqual(option.apps,["habit_cards","tasks"]);
+      assert.equal(option.client_id,client); assert.deepEqual(option.apps,["habit_cards","sites","tasks"]);
       assert.equal(option.approved,false);
       const before = await token(client,user,session);
       assert.deepEqual(await list(before),["get_habit_practice_link"]);
