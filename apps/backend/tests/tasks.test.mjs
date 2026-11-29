@@ -14,7 +14,9 @@ test("Tasks account and write contract", async t => {
   t.after(() => db.close());
   await db.exec(`
     create role authenticated; create role anon; create role service_role; create role supabase_auth_admin; create role neckardt_apps_oauth;
-    create schema auth; create table auth.users (id uuid primary key, is_anonymous boolean not null default false);
+    create schema auth;
+    create table auth.oauth_authorizations(id uuid primary key);
+    create table auth.users (id uuid primary key, is_anonymous boolean not null default false);
     grant usage on schema auth to authenticated;
     create function auth.uid() returns uuid language sql stable as $$
       select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
