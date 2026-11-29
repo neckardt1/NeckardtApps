@@ -33,7 +33,9 @@ test("only an authorized round delivers the requested detail level, once", async
     // Only the hosted Vault and pg_net boundaries are stubbed. The production trigger,
     // Finish, Postgres roles, arm, claim and acknowledgment functions all run here.
     await db.exec(`create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
-      create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
+      create schema auth;
+      create table auth.oauth_authorizations(id uuid primary key);
+      create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
       create function auth.uid() returns uuid stable language sql as $$
         select (current_setting('request.jwt.claims', true)::jsonb->>'sub')::uuid $$;
       grant usage on schema auth to authenticated;

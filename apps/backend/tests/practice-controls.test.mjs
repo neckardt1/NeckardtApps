@@ -20,7 +20,9 @@ test("the next round, card status and reversible selection agree for the signed-
   try {
     await db.exec(`
       create role anon; create role authenticated; create role service_role; create role supabase_auth_admin;
-      create schema auth; create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
+      create schema auth;
+      create table auth.oauth_authorizations(id uuid primary key);
+      create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
       create function auth.uid() returns uuid stable language sql as $$
         select nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
       grant usage on schema auth to anon, authenticated, service_role;`);
