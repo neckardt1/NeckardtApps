@@ -9,8 +9,13 @@ fi
 runner=$(realpath "$(dirname "$0")/db-release.py")
 plan_file=()
 if [[ $# == 2 ]]; then plan_file=("$(realpath "$2")"); fi
+docker_host=${DOCKER_HOST-unix:///var/run/docker.sock}
+case "$docker_host" in
+    unix:///var/run/docker.sock|unix:///run/user/"$(id -u)"/docker.sock) ;;
+    *) echo "Use the local system or operator rootless Docker socket" >&2; exit 2 ;;
+esac
+docker=(docker --host="$docker_host")
 work=$(mktemp -d)
-docker=(docker --host=unix:///var/run/docker.sock)
 image=$("${docker[@]}" image inspect --format '{{.Id}}' "$1")
 box=$("${docker[@]}" create --log-driver=none --tmpfs /var/lib/postgresql/data \
     -p 127.0.0.1::5432 --entrypoint bash "$image" -ec '
