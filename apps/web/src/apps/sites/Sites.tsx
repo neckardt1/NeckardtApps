@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AccountSignIn } from "../../shell/AccountSignIn";
 import { SiteSharing } from "./SiteSharing";
 import { Link, useParams } from "react-router";
 import { readPublicSupabaseConfig } from "../../shell/browser-auth.mts";
@@ -14,11 +15,13 @@ async function load(slug: string | undefined, path: string, userId: string): Pro
   const config = readPublicSupabaseConfig(__SITE_PUBLIC_CONFIG__);
   if (!config) throw new Error("Missing configuration");
   const client = getSiteClient(config);
+  const { error: claimError } = await client.rpc("claim_site_invitations");
+  const retry = "Couldn’t check pending shares. Reload to try again.";
   if (!slug) {
     const { data } = await client.from("sites").select("slug,title,owner_id").order("title").throwOnError();
     return { title: "Private sites", links: data.map(site => ({ href: "/sites/" + site.slug, title: site.title,
       ownedSlug: site.owner_id === userId ? site.slug : undefined })),
-      message: data.length ? undefined : "Your sites and sites shared with you will appear here." };
+      message: claimError ? retry : data.length ? undefined : "Your sites and sites shared with you will appear here." };
   }
   const base = "/sites/" + slug;
   const [{ data: page }, { data: pages }, { data: related }] = await Promise.all([
@@ -26,7 +29,7 @@ async function load(slug: string | undefined, path: string, userId: string): Pro
     client.from("site_pages").select("path,title").eq("site_slug", slug).order("path").throwOnError(),
     client.from("site_links").select("site:sites!target_slug(slug,title)").eq("source_slug", slug).throwOnError()
   ]);
-  if (!page) return { title: "Page unavailable", links: [], message: "Check the link and the account you signed in with." };
+  if (!page) return { title: "Page unavailable", links: [], message: claimError ? retry : "Check the link and the account you signed in with." };
   return { title: page.title, html: page.html, links: [
     ...pages.filter(item => item.path !== path).map(item => ({ href: item.path ? base + "/" + item.path : base, title: item.title })),
     ...related.map(({ site }) => ({ href: "/sites/" + site.slug, title: site.title }))
@@ -50,7 +53,6 @@ function SiteContent({ slug, path, userId }: { slug?: string; path: string; user
       {view.links.map(link => <li key={link.href}><Link to={link.href}>{link.title}</Link>{" "}
         {link.ownedSlug && <SiteSharing slug={link.ownedSlug} title={link.title} />}</li>)}
     </ul></nav>}
-    {!slug && <details><summary>Your account ID for receiving shares</summary><code>{userId}</code></details>}
     {view.html !== undefined && <iframe sandbox="" referrerPolicy="no-referrer" title={view.title}
       style={{ width: "100%", height: "75dvh", border: 0, background: "Canvas" }} srcDoc={frameHead + view.html} />}
   </>;
@@ -63,7 +65,8 @@ export function Sites() {
   return <section className="launcher">
     {session.status === "signed-in" && session.user
       ? <SiteContent key={JSON.stringify([session.user.id, slug, path])} slug={slug} path={path} userId={session.user.id} />
-      : <><h1>Private sites</h1><p>{session.status === "loading" ? "Checking your session…" :
-        session.status === "unavailable" ? "Account sign-in is unavailable." : "Sign in under Account to open your private sites."}</p></>}
+      : <><h1>Private sites</h1>{session.status === "signed-out"
+        ? <><AccountSignIn /><p>Need a private beta account? Ask the beta administrator to set up the login email used for this share.</p></>
+        : <p>{session.status === "loading" ? "Checking your session…" : "Account sign-in is unavailable."}</p>}</>}
   </section>;
 }
