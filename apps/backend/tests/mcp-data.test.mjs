@@ -289,6 +289,22 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     await schemaDenied("create_task",{...create,client_id:reader});
     const task = await ok(wa,"create_task",create);
     assert.deepEqual(await ok(wa,"create_task",create),task);
+    await db.transaction(async tx => {
+      await tx.exec("set local role service_role");
+      const setting = async () => (await tx.query(
+        "select current_setting('tasks_private.oauth_client_id',true) as client")).rows[0].client;
+      const createAsWriter = args => tx.query(
+        "select public.neckardt_mcp_data($1,$2,'create_task',$3) as task", [writer,a,JSON.stringify(args)]);
+      await tx.query("select set_config('tasks_private.oauth_client_id',$1,true)", [reader]);
+      assert.deepEqual((await createAsWriter(create)).rows[0].task,task);
+      assert.equal(await setting(),reader);
+      await tx.exec("savepoint denied_task");
+      await assert.rejects(createAsWriter({...create,list_id:other.id,request_id:randomUUID()}),{code:"42501"});
+      await tx.exec("rollback to savepoint denied_task");
+      assert.equal(await setting(),reader);
+      assert.deepEqual((await createAsWriter(create)).rows[0].task,task);
+      assert.equal(await setting(),reader);
+    });
     await denied(wa,"create_task",{...create,list_id:other.id});
     await denied(rb,"complete_task",{task_id:task.id,version:1});
     await schemaDenied("list_tasks",{p_actor:b});
