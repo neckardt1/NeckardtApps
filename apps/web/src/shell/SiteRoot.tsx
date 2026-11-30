@@ -1,8 +1,10 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { AppRoutes } from "../AppRoutes.tsx";
 import { AppShell } from "./AppShell.tsx";
 import { SessionProvider, useSiteSession, type SessionApi } from "./session.tsx";
+import { getSiteClient, siteConfig } from "./site-client";
+import { AccountSignIn } from "./AccountSignIn";
 import { ProfileEditor } from "./ProfileEditor.tsx";
 import type { AccountProfile, ProfileStore } from "./profile.ts";
 import "./shell.css";
@@ -14,17 +16,13 @@ function ProfilePage({ profileControls }: { profileControls: ReactNode }) {
     return () => { document.title = "Apps"; };
   }, []);
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (session.busy) return;
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    try { await session.signIn(String(data.get("email") ?? ""), String(data.get("password") ?? "")); }
-    finally {
-      const password = form.elements.namedItem("password");
-      if (password instanceof HTMLInputElement) password.value = "";
+  useEffect(() => {
+    if (session.user && siteConfig) {
+      // A direct Sites visit also retries this after a restored or interrupted sign-in.
+      void getSiteClient(siteConfig).rpc("claim_site_invitations").then(() => {});
     }
-  }
+  }, [session.user?.id]);
+
   return <section className="profile-page" aria-labelledby="profile-title">
     <h1 id="profile-title">Profile</h1>
     {session.status === "loading" ? <p className="account-note" role="status">Checking your session…</p>
@@ -38,13 +36,10 @@ function ProfilePage({ profileControls }: { profileControls: ReactNode }) {
             {session.busy ? "Signing out…" : "Sign out"}
           </button>
         </div>
-      </> : <form className="account-form" onSubmit={event => void signIn(event)}>
-        <p className="account-note">Sign in to your existing account.</p>
-        <label>Email<input type="email" name="email" autoComplete="username" required disabled={session.busy} /></label>
-        <label>Password<input type="password" name="password" autoComplete="current-password" required disabled={session.busy} /></label>
-        <button className="account-action" type="submit" disabled={session.busy}>{session.busy ? "Signing in…" : "Sign in"}</button>
-      </form>}
-    {session.error && <p className="account-error" role="alert">{session.error}</p>}
+        <h2>Settings</h2>
+        <Link to="/settings/sharing">Sharing</Link>
+      </> : <AccountSignIn />}
+    {session.status === "signed-in" && session.error && <p className="account-error" role="alert">{session.error}</p>}
   </section>;
 }
 

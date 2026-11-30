@@ -118,7 +118,7 @@ test("Pages serves one routed app and a separate OAuth consent document at both 
     await t.test("Private site deep links render in an isolated frame and share mobile navigation with Tasks and Home", {
       skip: !process.env.CHROME_BIN && !process.env.GITHUB_ACTIONS
     }, () => checkSiteAndTaskRoutes(origin, fixture.NECKARDT_APPS_SUPABASE_URL));
-    await t.test("A site owner grants and revokes view access from the Sites list", {
+    await t.test("Site sharing handles verified and pending recipients, scoped suggestions and confirmed revocation", {
       skip: !process.env.CHROME_BIN && !process.env.GITHUB_ACTIONS
     }, () => checkSiteSharing(origin, fixture.NECKARDT_APPS_SUPABASE_URL));
     await t.test("A paired habit survives a lost answer receipt, duplicate Finish and a second browser", {

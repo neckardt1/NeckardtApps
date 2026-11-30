@@ -238,6 +238,14 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     assert.deepEqual(await setAccess(first,"grant",viewer),[{ids:[viewer]}]);
     assert.deepEqual(await setAccess(first,"grant",viewer),[{ids:[viewer]}]);
     assert.deepEqual(await second.manage(pages,[upload.slug]),[{path:"",html:upload.html},{path:upload.pages[0].path,html:upload.pages[0].html}]);
+    const overview = "select * from unnest(public.site_sharing_overview())";
+    assert.deepEqual(await first.manage(overview), [{viewer_id:viewer,email:null,recipient_name:null,
+      site_slug:upload.slug,site_title:upload.title,invitation_id:null}]); // Pre-email membership.
+    assert.deepEqual(await second.manage(overview), []);
+    await assert.rejects(second.manage("select public.share_site_by_email($1,$2)",[upload.slug,"new@example.test"]),{code:"42501"});
+    await assert.rejects(second.manage("select * from site_sharing.recipients"),{code:"42501"});
+    await second.manage("select public.revoke_site_recipient($1)",[viewer]);
+    assert.deepEqual(await setAccess(first,"list"),[{ids:[viewer]}]);
     for (const action of ["list","grant","revoke"])
       await assert.rejects(setAccess(second,action,owner),{code:"42501"});
     await assert.rejects(second.manage("update public.site_pages set html='Changed' where site_slug=$1",[upload.slug]),{code:"42501"});

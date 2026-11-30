@@ -1,71 +1,72 @@
-import { useEffect, useState } from "react";
-import { getSiteClient, siteConfig } from "../../shell/site-client";
-import { useSiteSession } from "../../shell/session";
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router";
+import { recipientDescription, recipientLabel, removeItem, sharingClient, useSharing, type Recipient, type SharedItem, type Sharing } from "./sharing";
+import "./sharing.css";
 
-async function viewers(slug: string, action: "list" | "grant" | "revoke", id?: string) {
-  if (!siteConfig) throw new Error("Missing configuration");
-  const { data } = await getSiteClient(siteConfig).rpc("manage_site_viewers", {
-    p_slug: slug, p_action: action, p_viewer: id,
-  }).throwOnError();
-  return data;
+export function SharingStatus({ sharing }: { sharing: Sharing }) {
+  return <>{sharing.message && <p role="status">{sharing.message}</p>}
+    {sharing.error && <p role="alert">{sharing.error}</p>}
+    {sharing.recipients === null && !sharing.error && <p role="status">Loading sharing…</p>}</>;
+}
+
+export function RemoveItem({ recipient, item, sharing }: { recipient: Recipient; item: SharedItem; sharing: Sharing }) {
+  const action = item.invitation ? "Cancel invitation" : "Remove access";
+  const address = item.invitation ? item.email : null;
+  return <button type="button" disabled={sharing.busy} aria-label={`${action} to ${item.title} for ${recipientLabel(recipient)}`}
+    onClick={() => {
+      if (window.confirm(`${action} to ${item.title} for ${address || recipientDescription(recipient)}?`)) void sharing.change(() => removeItem(recipient, item));
+    }}>{action}</button>;
+}
+
+function ShareForm({ slug, title }: { slug: string; title: string }) {
+  const sharing = useSharing();
+  const [input, setInput] = useState("");
+  const [selected, setSelected] = useState<Recipient | null>(null);
+  const query = input.trim().toLowerCase();
+  const recipients = sharing.recipients ?? [];
+  const matches = query && !selected ? recipients.filter(person => person.remembered && person.email &&
+    (recipientLabel(person).toLowerCase().includes(query) || person.email.toLowerCase().includes(query))).slice(0, 8) : [];
+  const current = recipients.flatMap(person => person.items.filter(item => item.slug === slug).map(item => ({ person, item })));
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    await sharing.change(async () => {
+      const mailbox = /^([^<>]+)\s*<([^<>]+)>$/.exec(input.trim());
+      const { data } = await sharingClient().rpc("share_site_by_email", {
+        p_slug: slug, p_email: (mailbox?.[2] ?? input).trim(), p_name: mailbox?.[1].trim(),
+        p_known_viewer: selected?.id ?? undefined,
+      }).throwOnError();
+      setInput("");
+      setSelected(null);
+      return data === "granted" ? "Viewer access granted." :
+        "Share saved as pending. Give the recipient the site link. They can open it after the beta administrator sets up their verified login and they sign in.";
+    });
+  }
+
+  return <section className="site-sharing" aria-label={`Sharing for ${title}`}>
+    {sharing.recipients !== null && <>
+      <form onSubmit={event => void submit(event)}>
+        <label>Recipient’s login email<input required autoComplete="off" placeholder="name@example.com" maxLength={338} value={input} disabled={sharing.busy}
+          onChange={event => { setInput(event.target.value); setSelected(null); }} /></label>
+        {matches.length > 0 && <ul className="recipient-options" aria-label="Known recipients">{matches.map(person =>
+          <li key={person.id}><button type="button" onClick={() => { setInput(person.email!); setSelected(person); }}>
+            {recipientLabel(person)}{person.name && <small>{person.email}</small>}</button></li>)}</ul>}
+        <button type="submit" disabled={sharing.busy || !query}>Share</button>
+      </form>
+      {current.length ? <ul aria-label="People with access or pending invitations">{current.map(({ person, item }) =>
+        <li key={item.invitation || person.id}>{recipientDescription(person)} · {item.invitation ? "Pending" : "Viewer"}{" "}
+          <RemoveItem recipient={person} item={item} sharing={sharing} /></li>)}</ul>
+        : <p>Only you can view this site.</p>}
+      <Link to={`/sites/${slug}`}>Site link</Link>
+    </>}
+    <SharingStatus sharing={sharing} />
+  </section>;
 }
 
 export function SiteSharing({ slug, title }: { slug: string; title: string }) {
-  const { isCurrent } = useSiteSession();
   const [open, setOpen] = useState(false);
-  const [ids, setIds] = useState<string[] | null>(null);
-  const [recipient, setRecipient] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setIds(null);
-    setMessage("");
-    viewers(slug, "list").then(result => {
-      if (active && isCurrent()) setIds(result);
-    }, () => {
-      if (active && isCurrent()) setMessage("Couldn’t load sharing. Close and reopen to try again.");
-    });
-    return () => { active = false; };
-  }, [open, slug, isCurrent]);
-
-  async function change(action: "grant" | "revoke", id: string) {
-    if (busy || !isCurrent()) return;
-    setBusy(true);
-    setMessage("");
-    try {
-      const result = await viewers(slug, action, id);
-      if (isCurrent()) {
-        setIds(result);
-        setRecipient("");
-        setMessage(action === "grant" ? "Viewer access granted." : "Viewer access removed.");
-      }
-    } catch {
-      if (isCurrent()) setMessage("Couldn’t confirm the change. Check the account ID and reopen sharing.");
-    } finally {
-      if (isCurrent()) setBusy(false);
-    }
-  }
-
   return <>
-    <button type="button" aria-label={`Share ${title}`} aria-expanded={open} disabled={busy}
-      onClick={() => setOpen(!open)}>Share</button>
-    {open && <section aria-label={`Sharing for ${title}`}>
-      {ids !== null ? <>
-        {ids.length === 0 ? <p>Only you can view this site.</p> : <ul aria-label="Current viewers">
-          {ids.map(id => <li key={id}><code>{id}</code>{" "}
-            <button type="button" disabled={busy} aria-label={`Remove ${id}`}
-              onClick={() => void change("revoke", id)}>Remove</button></li>)}
-        </ul>}
-        <form onSubmit={event => { event.preventDefault(); void change("grant", recipient.trim()); }}>
-          <label>Viewer’s account ID <input required value={recipient} disabled={busy}
-            onChange={event => setRecipient(event.target.value)} /></label>{" "}
-          <button disabled={busy}>Grant view access</button>
-        </form>
-      </> : !message && <p>Loading viewers…</p>}
-      {message && <p role="status">{message}</p>}
-    </section>}
+    <button type="button" aria-label={`Share ${title}`} aria-expanded={open} onClick={() => setOpen(!open)}>Share</button>
+    {open && <ShareForm slug={slug} title={title} />}
   </>;
 }
