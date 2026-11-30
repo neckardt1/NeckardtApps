@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createHandler } from "../supabase/functions/neckardt-apps-mcp/server.ts";
 
 test("signed suite MCP requests use the registered tools and isolated app data", async t => {
@@ -14,7 +14,9 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     create schema auth;
     create table auth.oauth_authorizations(id uuid primary key, authorization_id text unique, status text,
       client_id uuid, user_id uuid, redirect_uri text, scope text default 'openid', expires_at timestamptz default now()+interval '3 minutes');
-    create table auth.users(id uuid primary key, is_anonymous boolean not null default false);
+    create table auth.users(id uuid primary key, is_anonymous boolean not null default false,
+      email text, email_confirmed_at timestamptz, deleted_at timestamptz);
+    create table auth.identities(user_id uuid, provider text, email text);
     create function auth.uid() returns uuid stable language sql as $$
       select (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid
     $$;
@@ -208,7 +210,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       const request = randomUUID(), otherRequest = randomUUID();
       const [{callback_url}] = (await db.query("select callback_url from neckardt_mcp.clients where client_id=$1",[client])).rows;
       const input = [request,client,callback_url];
-      const apps = ["habit_cards","tasks"];
+      const apps = ["habit_cards","sites","tasks"];
       const review = "select public.neckardt_mcp_request_apps($1,$2,$3) as apps";
       const allow = "select public.neckardt_mcp_request_apps($1,$2,$3,$4)";
       await db.query(`insert into auth.oauth_authorizations(id,authorization_id,status,client_id,user_id,redirect_uri)
@@ -238,9 +240,45 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       assert.deepEqual(attribution.rows,[{actor_id:user,oauth_client_id:client}]);
       const card = {id:randomUUID(),front:"Private fixture?",back:"Private answer"};
       await ok(bearer,"create_cards",{approved_exact_wording:true,items:[{kind:"fact",card}]});
-      accounts.push({bearer,card,list:lists[0].id});
+      accounts.push({bearer,card,list:lists[0].id,manage});
     }
     const [first,second] = accounts;
+    const [owner,viewer] = users;
+    const upload = {slug:"garden",title:"Garden",html:"Private home",
+      pages:[{path:"beds/herbs",title:"Herbs",html:"Private herbs"}]};
+    const claims = decodeJwt(first.bearer);
+    const uploadSite = (site, receipts) => dataRpc(muse,owner,"upload_private_site",site,claims.session_id,receipts);
+    await assert.rejects(uploadSite(upload,[]),{code:"42501"});
+    await assert.rejects(uploadSite(upload,[existingReceipt]),{code:"42501"});
+    assert.deepEqual(await uploadSite(upload,claims.neckardt_mcp.app_receipts),{url:"https://apps.neckardt.com/sites/garden"});
+    const pages = "select path from public.site_pages where site_slug=$1 order by path";
+    assert.deepEqual(await first.manage(pages,["garden"]),[{path:""},{path:"beds/herbs"}]);
+    assert.deepEqual(await second.manage(pages,["garden"]),[]);
+    const share = "select public.share_site_by_email($1,$2) as result";
+    const revoke = "select public.revoke_site_viewer($1,$2)";
+    const address = "viewer@example.test";
+    await assert.rejects(second.manage(share,["garden",address]),{code:"42501"});
+    await assert.rejects(second.manage(revoke,["garden",owner]),{code:"42501"});
+    await assert.rejects(second.manage("select * from site_sharing.invitations"),{code:"42501"});
+    assert.deepEqual(await first.manage(share,["garden",address]),[{result:"pending"}]);
+    await db.query("update auth.users set email=$2 where id=$1",[viewer,address]);
+    await db.query("insert into auth.identities values ($1,'email',$2)",[viewer,address]);
+    await second.manage("select public.claim_site_invitations()");
+    assert.deepEqual(await second.manage(pages,["garden"]),[]);
+    await db.query("update auth.users set email_confirmed_at=now() where id=$1",[viewer]);
+    assert.deepEqual(await first.manage(share,["garden",address]),[{result:"pending"}]);
+    assert.deepEqual(await second.manage(pages,["garden"]),[]);
+    await second.manage("select public.claim_site_invitations()");
+    assert.deepEqual(await second.manage(pages,["garden"]),[{path:""},{path:"beds/herbs"}]);
+    await assert.rejects(second.manage("update public.site_pages set html='Changed' where site_slug=$1",["garden"]),{code:"42501"});
+    await first.manage(revoke,["garden",viewer]);
+    assert.deepEqual(await second.manage(pages,["garden"]),[]);
+    assert.deepEqual(await first.manage(share,["garden",address]),[{result:"granted"}]);
+    await first.manage("select public.revoke_site_recipient($1)",[viewer]);
+    assert.deepEqual(await second.manage(pages,["garden"]),[]);
+    await db.query("delete from neckardt_mcp.account_apps where owner_id is null and client_id=$1 and app='sites'",[muse]);
+    await assert.rejects(uploadSite({...upload,slug:"after-revoke"},claims.neckardt_mcp.app_receipts),{code:"42501"});
+
     assert.notEqual(first.list,second.list);
     assert.deepEqual((await ok(second.bearer,"get_cards",{ids:[first.card.id]})).cards,[]);
     await denied(second.bearer,"create_task",{list_id:first.list,request_id:randomUUID(),
