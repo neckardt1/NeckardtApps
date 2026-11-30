@@ -12,6 +12,7 @@ const dataPermissions = {
 } as const;
 
 export const scopeDescriptions: Record<string, string> = {
+  sites: 'Upload new private HTML sites to your account. You choose who can view them from the Sites list.',
   habit_cards: 'Read Habit Practice card prompts, answers, pair links, status and due dates. Create cards after you approve their exact wording.',
   tasks: 'Read, create, edit and complete tasks in your Private and available Household lists, and change your personal Focus. Household changes are shared with its members.',
 };
