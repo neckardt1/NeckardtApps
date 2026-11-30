@@ -9,11 +9,13 @@ alter table tasks_private.activity alter column oauth_client_id set default
 
 create or replace function public.neckardt_mcp_data(p_client uuid, p_actor uuid, operation text, args jsonb,
   p_session uuid default null, p_receipts uuid[] default null)
-returns jsonb language plpgsql security definer set search_path = '' set tasks_private.oauth_client_id = '' as $$
+returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   allowed text[];
   cards jsonb;
   page_size integer;
+  previous_client text;
+  task_id text := args->>'task_id';
 begin
   select c.data_tools into allowed from neckardt_mcp.clients c where c.client_id = p_client and c.owner_id = p_actor;
   if p_session is not null and cardinality(p_receipts)>0 then
@@ -33,8 +35,11 @@ begin
     raise exception using errcode = '42501', message = 'Tool unavailable.';
   end if;
   -- The Edge verifier supplies p_client independently of the tool arguments.
-  -- The function SET clause restores this setting on return (also on error).
-  perform set_config('tasks_private.oauth_client_id', p_client::text, true);
+  -- Restore the caller's setting on success. An error rolls back the local setting.
+  if operation in ('create_task', 'update_task', 'complete_task', 'set_task_focus') then
+    previous_client := current_setting('tasks_private.oauth_client_id', true);
+    perform set_config('tasks_private.oauth_client_id', p_client::text, true);
+  end if;
   case operation
     when 'get_cards' then
       page_size := case when args ? 'ids' then 100 else least(100, greatest(1, coalesce((args->>'limit')::integer, 50))) end;
@@ -47,8 +52,8 @@ begin
       return jsonb_build_object('cards', cards, 'next_after', null);
     when 'create_cards' then return neckardt_mcp.create_cards(p_actor, args->'cards');
     when 'list_tasks' then return tasks_private.tasks_read(p_actor);
-    when 'create_task' then return jsonb_build_object('id', tasks_private.tasks_create(
-      p_actor, (args->>'list_id')::uuid, (args->>'request_id')::uuid, args->'fields'));
+    when 'create_task' then task_id := tasks_private.tasks_create(
+      p_actor, (args->>'list_id')::uuid, (args->>'request_id')::uuid, args->'fields')::text;
     when 'update_task' then perform tasks_private.tasks_update(p_actor, (args->>'task_id')::uuid,
       (args->>'version')::integer, args->'fields');
     when 'complete_task' then perform tasks_private.tasks_complete(p_actor, (args->>'task_id')::uuid,
@@ -56,7 +61,8 @@ begin
     when 'set_task_focus' then perform tasks_private.tasks_focus(p_actor, (args->>'task_id')::uuid, args->>'state');
     else raise exception using errcode = '42501', message = 'Tool unavailable.';
   end case;
-  return jsonb_build_object('id', args->>'task_id');
+  perform set_config('tasks_private.oauth_client_id', coalesce(previous_client, ''), true);
+  return jsonb_build_object('id', task_id);
 end $$;
 
 commit;
