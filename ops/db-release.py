@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import signal
 import subprocess
 import sys
@@ -39,11 +40,29 @@ def require(ok, message):
         raise Stop(message)
 
 
+def failure(stage, result):
+    # Child output can include SQL, credentials and row data. Emit fixed categories only.
+    errors = (result.stderr or b"") + b"\n" + (result.stdout or b"")
+    code = re.search(rb"(?m)(?:\(SQLSTATE |(?:ERROR|FATAL): +)([0-9A-Z]{5})[:)]", errors)
+    detail = ""
+    if code and code[1] in {b"08001", b"08006", b"22000", b"22P02", b"23502", b"23503", b"23505",
+                            b"23514", b"28000", b"28P01", b"40001", b"40P01", b"42501", b"42601",
+                            b"42703", b"42704", b"42883", b"42P01", b"42P07", b"55000", b"57014",
+                            b"P0001", b"XX000"}:
+        detail = "; SQLSTATE " + code[1].decode()
+    elif re.search(rb"(?im)^(?:pg_restore: error: .*?)?ERROR:.*(?:permission denied|must be owner)", errors):
+        detail = "; permission or ownership"
+    elif re.search(rb'(?im)^(?:pg_restore: error: .*?)?ERROR:.*(?:extension|role) "[^"\r\n]+" (?:does not exist|is not available)', errors):
+        detail = "; missing role or extension"
+    return f"{stage} failed (exit {result.returncode}{detail})"
+
+
 def run(stage, args, *, env=None, stdin=None, output=subprocess.PIPE, cwd=None):
     # Child diagnostics can contain SQL, connection details or restored records.
     result = subprocess.run(args, stdin=stdin or subprocess.DEVNULL, stdout=output,
                             stderr=subprocess.PIPE, env=env, cwd=cwd)
-    require(result.returncode == 0, f"{stage} failed (exit {result.returncode})")
+    if result.returncode:
+        raise Stop(failure(stage, result))
     return result.stdout or b""
 
 
@@ -104,7 +123,7 @@ def matches_sql(sql, statements):
 
 
 def query(label, prefix, url, sql, env=None):
-    return run(label, [*prefix, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
+    return run(label, [*prefix, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
                        "-d", url, "-c", sql], env=env).decode().strip()
 
 
@@ -148,7 +167,8 @@ def push(label, cmd, url, pending, env=None, *, apply=False):
         return
     result = subprocess.run([*args, "--dry-run"], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    require(result.returncode == 0, label + " CLI dry run failed")
+    if result.returncode:
+        raise Stop(failure(label + " CLI dry run", result))
     lines = result.stdout.decode().splitlines()
     planned = [s.strip()[2:] for s in lines if s.strip().startswith("• ")]
     require(planned == pending and (planned or "Remote database is up to date." in lines),
@@ -241,6 +261,65 @@ def check_sql(label, prefix, url, check, env=None):
     require(query(label, prefix, url, check, env) == "t", label + " did not return true")
 
 
+def rehearsal_checks(state, base, head):
+    checks = state / "checks"
+    return (checks / (base + ".restore.sql")).read_text(), (checks / (head + ".smoke.sql")).read_text()
+
+
+def rehearse(docker, cfg, dump, digest, cli, before, after, pending, checks, pinned):
+    restore_check, smoke = checks
+    supabase = cfg.get("supabase_rehearsal", False)
+    require(sha256(dump) == digest, "Backup checksum changed before restore")
+    with sandbox(docker, cfg["image"], supabase=supabase) as (name, prefix):
+        restore_archive(prefix, dump, supabase=supabase)
+        installed = ledger("Restored", prefix, "rehearsal", before, pinned=pinned)
+        check_sql("Restored data check", prefix, "rehearsal", restore_check)
+        run("Copy CLI", [*docker, "cp", cli, name + ":/tmp/supabase"])
+        run("Set CLI execute mode", [*docker, "exec", name, "chmod", "0555", "/tmp/supabase"])
+        folder = "/tmp/project/supabase/migrations"
+        run("Create Rehearsal migration directory", [*prefix, "mkdir", "-p", folder])
+        plan = after if not pinned else {**dict.fromkeys(installed, HISTORY_MARKER),
+                                        **{name: after[name] for name in pending}}
+        with tempfile.TemporaryFile() as stream:
+            for filename, sql in plan.items():
+                stream.seek(0)
+                stream.truncate()
+                stream.write(sql)
+                stream.seek(0)
+                run("Copy migration", [*prefix, "sh", "-c", 'cat > "$1"', "copy",
+                    folder + "/" + filename], stdin=stream)
+        cli = [*prefix, "env", "PGSSLMODE=disable", "NO_COLOR=1",
+               "/tmp/supabase", "--workdir", "/tmp/project"]
+        push("Rehearsal", cli, SANDBOX_URL, pending)
+        push("Rehearsal", cli, SANDBOX_URL, pending, apply=True)
+        ledger("Rehearsal", prefix, "rehearsal", after, pinned=pinned)
+        check_sql("Rehearsal release smoke", prefix, "rehearsal", smoke)
+    print("Rehearsal restored, migrated and smoke-tested.", flush=True)
+
+
+def private_file(path):
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+
+
+def rehearse_candidate(args, state, cfg, before, after, pending, pinned):
+    approval = state / (args.release + ".rehearsal.json")
+    require(approval.exists() and private_file(approval), "Missing private exact-head rehearsal approval")
+    record = json.loads(approval.read_text())
+    require(record["base"] == args.base, "Rehearsal approval base differs")
+    require(pending == [record["migration"]], "Rehearsal requires exactly the approved migration")
+    name, digest = record["archive"], record["sha256"]
+    require(re.fullmatch(args.base + r"-[0-9a-f]{32}\.dump", name) and
+            re.fullmatch("[0-9a-f]{64}", digest), "Invalid approved archive identity")
+    dump = state / name
+    require(private_file(dump), "Use an operator-owned mode-0600 archive")
+    cli = shutil.which("supabase")
+    require(cli and run("CLI version", [cli, "--version"]).decode().strip() == CLI_VERSION,
+            "Install the documented Supabase CLI version")
+    checks = rehearsal_checks(state, args.base, args.release)
+    rehearse(docker_command(), cfg, dump, digest, cli, before, after, pending, checks, pinned)
+
+
 def release(args):
     repo = Path(git("rev-parse", "--show-toplevel").decode().strip())
     state = Path(os.environ["NECKARDT_APPS_RUNNER_DIR"]).resolve(strict=True)
@@ -258,14 +337,22 @@ def execute(args, state):
     for sha in (base, head):
         require(re.fullmatch("[0-9a-f]{40}", sha), "Supply full lowercase commit SHAs")
     git("merge-base", "--is-ancestor", base, head)
-    git("merge-base", "--is-ancestor", head, "refs/remotes/origin/main")
+    offline = args.command == "rehearse-candidate"
+    main_ref = "refs/remotes/origin/main"
+    if offline:
+        require(git("rev-parse", "HEAD") == git("rev-parse", main_ref),
+                "Use a trusted checkout of fetched main for candidate rehearsal")
+        git("merge-base", "--is-ancestor", base, main_ref)
+        git("merge-base", "--is-ancestor", main_ref, head)
+    else:
+        git("merge-base", "--is-ancestor", head, main_ref)
     if args.command == "deploy":
         require(git("rev-parse", "refs/remotes/origin/main").decode().strip() == head,
                 "Deploy requires the exact fetched main tip")
 
     before, after = migration_files(base), migration_files(head)
     require(list(after.items())[:len(before)] == list(before.items()), "Historical migrations changed")
-    changed = git("diff", "--name-only", base, head, "--", "apps/backend/supabase").decode().splitlines()
+    changed = git("diff", "--no-ext-diff", "--no-textconv", "--name-only", base, head, "--", "apps/backend/supabase").decode().splitlines()
     pending = list(after)[len(before):]
     require(set(changed) == {f"{MIGRATIONS}/{name}" for name in pending},
             "Release contains Supabase changes outside appended SQL migrations")
@@ -275,6 +362,13 @@ def execute(args, state):
     require(type(supabase) is bool, "supabase_rehearsal must be a boolean")
     require(args.command == "backup" or not live_project_endpoint(cfg) or supabase,
             "Live Beta requires the Supabase rehearsal profile")
+    if offline:
+        pinned = uses_live_baseline(cfg)
+        if pinned:
+            verify_git_baseline(base)
+            verify_git_baseline(head)
+        rehearse_candidate(args, state, cfg, before, after, pending, pinned)
+        return
     host = cfg["host"]
     require(re.fullmatch(r"[a-zA-Z0-9.-]+", host), "Expected a single DNS host")
     url = "postgresql://{}@{}:{}/{}".format(quote(cfg["user"], safe=""), host,
@@ -299,8 +393,7 @@ def execute(args, state):
     require(cli and run("CLI version", [cli, "--version"], env=env).decode().strip() == CLI_VERSION,
             "Install the documented Supabase CLI version")
     docker = docker_command()
-    restore_check = (state / "checks" / (base + ".restore.sql")).read_text()
-    smoke = (state / "checks" / (head + ".smoke.sql")).read_text()
+    checks = rehearsal_checks(state, base, head)
     with tempfile.TemporaryDirectory(dir=state) as stage:
         project = Path(stage) / "project"
         migrations = project / "supabase/migrations"
@@ -314,26 +407,7 @@ def execute(args, state):
         source_cli = [cli, "--workdir", str(project)]
         push("Source", source_cli, url, pending, env)
         dump, digest = backup(state, base, url, env)
-        with sandbox(docker, cfg["image"], supabase=supabase) as (name, prefix):
-            require(sha256(dump) == digest, "Backup checksum changed before restore")
-            restore_archive(prefix, dump, supabase=supabase)
-            ledger("Restored", prefix, "rehearsal", before, pinned=pinned)
-            check_sql("Restored data check", prefix, "rehearsal", restore_check)
-            run("Copy CLI", [*docker, "cp", cli, name + ":/tmp/supabase"])
-            run("Set CLI execute mode", [*docker, "exec", name, "chmod", "0555", "/tmp/supabase"])
-            # Copy the same verified plan to the isolated rehearsal.
-            run("Create Rehearsal migration directory", [*prefix, "mkdir", "-p", "/tmp/project/supabase/migrations"])
-            for filename in cli_files:
-                with (migrations / filename).open("rb") as stream:
-                    run("Copy migration", [*prefix, "sh", "-c", 'cat > "$1"', "copy",
-                        "/tmp/project/supabase/migrations/" + filename], stdin=stream)
-            rehearsal_cli = [*prefix, "env", "PGSSLMODE=disable", "NO_COLOR=1",
-                             "/tmp/supabase", "--workdir", "/tmp/project"]
-            push("Rehearsal", rehearsal_cli, SANDBOX_URL, pending)
-            push("Rehearsal", rehearsal_cli, SANDBOX_URL, pending, apply=True)
-            ledger("Rehearsal", prefix, "rehearsal", after, pinned=pinned)
-            check_sql("Rehearsal release smoke", prefix, "rehearsal", smoke)
-        print("Rehearsal restored, migrated and smoke-tested.", flush=True)
+        rehearse(docker, cfg, dump, digest, cli, before, after, pending, checks, pinned)
 
         if args.command == "deploy" and args.apply:
             ledger("Pre-apply source", [], url, before, env, pinned=pinned)
@@ -342,7 +416,7 @@ def execute(args, state):
             try:
                 push("Source", source_cli, url, pending, env, apply=True)
                 ledger("Post-apply source", [], url, after, env, pinned=pinned)
-                check_sql("Source release smoke", [], url, smoke, env)
+                check_sql("Source release smoke", [], url, checks[1], env)
             except Stop as failure:
                 # Report only known Git versions. A missing ledger row cannot rule out partial SQL.
                 try:
@@ -361,7 +435,7 @@ def execute(args, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("backup", "rehearse", "deploy"):
+    for command in ("backup", "rehearse", "rehearse-candidate", "deploy"):
         sub = commands.add_parser(command)
         sub.add_argument("base", help="deployed Git commit")
         if command != "backup":

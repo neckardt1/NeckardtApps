@@ -28,6 +28,15 @@ spec = importlib.util.spec_from_file_location("db_release", Path(__file__).with_
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
+# Neither a real PostgreSQL message nor a forged code may disclose fixture tokens.
+for stderr, expected in (
+    (b"ERROR:  42501: fake-secret with row details", "; SQLSTATE 42501"),
+    (b"ERROR:  TOKEN: fake-secret", ""),
+    (b'pg_restore: error: ERROR: role "fake-secret" does not exist', "; missing role or extension"),
+):
+    result = subprocess.CompletedProcess([], 1, b"fake-secret", stderr)
+    assert runner.failure("Fixture stage", result) == f"Fixture stage failed (exit 1{expected})"
+
 box, base = sys.argv[1:3]
 db = [*runner.docker_command(), "exec", "-i", "-u", "postgres", box, "psql", "-XqAtv", "ON_ERROR_STOP=1"]
 state = Path(os.environ["NECKARDT_APPS_RUNNER_DIR"])

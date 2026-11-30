@@ -80,6 +80,44 @@ git update-ref refs/remotes/origin/main "$head"
 echo "select array_agg(label order by id) = array['fixture-A', 'fixture-B'] and (select last_value from public.fixture_id_seq) = 2 from public.fixture;" > "../state/checks/$base.restore.sql"
 echo "select array_agg(id order by id) = array[1,2,3]::bigint[] and bool_and(enabled) from public.fixture;" > "../state/checks/$head.smoke.sql"
 "$runner" backup "$base"
+
+# Run the candidate before merge, with the source passfile unavailable.
+git update-ref refs/remotes/origin/main "$base"
+git checkout -q --detach "$base"
+mv ../state/passfile ../offline-passfile
+if "$runner" rehearse-candidate "$base" "$head"; then exit 1; fi
+if "$runner" rehearse-candidate "$base" "$head" --apply; then exit 1; fi
+approve() {
+    python3 - "$base" "$1" "$change.sql" "$2" <<'PYTHON'
+import hashlib, json, sys
+from pathlib import Path
+base, head, migration, approved_base = sys.argv[1:]
+state = Path("../state")
+archive, = state.glob("*.dump")
+record = dict(base=approved_base, migration=migration, archive=archive.name,
+              sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+(state / (head + ".rehearsal.json")).write_text(json.dumps(record))
+PYTHON
+}
+approve "$head" "$head"
+if "$runner" rehearse-candidate "$base" "$head"; then exit 1; fi
+approve "$head" "$base"
+git checkout -q --detach "$head"
+echo 'select 1;' > "$migrations/20260103000000_unexpected.sql"
+git add .
+git commit -qm 'unexpected extra SQL'
+extra=$(git rev-parse HEAD)
+approve "$extra" "$base"
+git checkout -q --detach "$base"
+if "$runner" rehearse-candidate "$base" "$extra"; then exit 1; fi
+"$runner" rehearse-candidate "$base" "$head"
+test "$(find ../state -maxdepth 1 -name '*.dump' | wc -l)" = 1
+test "$("${sql[@]}" -Atc 'select count(*) from public.fixture')" = 2
+mv ../offline-passfile ../state/passfile
+git update-ref refs/remotes/origin/main "$head"
+git checkout -q main
+if DOCKER_HOST=tcp://127.0.0.1:1 "$runner" deploy "$base" "$head"; then exit 1; fi
+test "$(find ../state -maxdepth 1 -name '*.dump' | wc -l)" = 1
 "$runner" rehearse "$base" "$head"
 "$runner" deploy "$base" "$head"
 test "$("${sql[@]}" -Atc 'select count(*) from public.fixture')" = 2
