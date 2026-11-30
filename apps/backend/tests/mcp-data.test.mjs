@@ -230,9 +230,9 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       const narrow = await token(client,user,otherSession,undefined,undefined,otherRequest);
       assert.deepEqual(await list(narrow),["get_habit_practice_link"]);
       const bearer = await token(client,user,session,undefined,undefined,request);
-      assert.deepEqual(await list(await token(client,user,session,undefined,"token_refresh")),["get_habit_practice_link",...all]);
+      assert.deepEqual(await list(await token(client,user,session,undefined,"token_refresh")),["get_habit_practice_link",...all,"upload_private_site"]);
       assert.deepEqual(await list(narrow),["get_habit_practice_link"]);
-      assert.deepEqual(await list(bearer),["get_habit_practice_link",...all]);
+      assert.deepEqual(await list(bearer),["get_habit_practice_link",...all,"upload_private_site"]);
       const {lists} = await ok(bearer,"list_tasks");
       assert.deepEqual(lists.map(l=>l.kind),["private"]);
       const created = await ok(bearer,"create_task",{list_id:lists[0].id,request_id:randomUUID(),fields});
@@ -250,7 +250,13 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     const uploadSite = (site, receipts) => dataRpc(muse,owner,"upload_private_site",site,claims.session_id,receipts);
     await assert.rejects(uploadSite(upload,[]),{code:"42501"});
     await assert.rejects(uploadSite(upload,[existingReceipt]),{code:"42501"});
-    assert.deepEqual(await uploadSite(upload,claims.neckardt_mcp.app_receipts),{url:"https://apps.neckardt.com/sites/garden"});
+    await schemaDenied("upload_private_site",{...upload,owner_id:viewer});
+    await schemaDenied("upload_private_site",{...upload,viewers:[viewer]});
+    await denied(wa,"upload_private_site",upload);
+    assert.deepEqual(await ok(first.bearer,"upload_private_site",upload),{url:"https://apps.neckardt.com/sites/garden"});
+    await denied(second.bearer,"upload_private_site",{...upload,html:"Collision"});
+    await denied(first.bearer,"upload_private_site",{...upload,slug:"duplicate-path",pages:[...upload.pages,...upload.pages]});
+    assert.deepEqual(await first.manage("select slug from public.sites where slug='duplicate-path'"),[]);
     const pages = "select path from public.site_pages where site_slug=$1 order by path";
     assert.deepEqual(await first.manage(pages,["garden"]),[{path:""},{path:"beds/herbs"}]);
     assert.deepEqual(await second.manage(pages,["garden"]),[]);
@@ -278,6 +284,10 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     assert.deepEqual(await second.manage(pages,["garden"]),[]);
     await db.query("delete from neckardt_mcp.account_apps where owner_id is null and client_id=$1 and app='sites'",[muse]);
     await assert.rejects(uploadSite({...upload,slug:"after-revoke"},claims.neckardt_mcp.app_receipts),{code:"42501"});
+    await denied(first.bearer,"upload_private_site",{...upload,slug:"after-revoke"});
+    assert.deepEqual(await ok(second.bearer,"upload_private_site",{slug:"second",title:"Second",html:"Home"}),
+      {url:"https://apps.neckardt.com/sites/second"});
+    assert.deepEqual(await first.manage(pages,["second"]),[]);
 
     assert.notEqual(first.list,second.list);
     assert.deepEqual((await ok(second.bearer,"get_cards",{ids:[first.card.id]})).cards,[]);

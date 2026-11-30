@@ -1,0 +1,8 @@
+.site-sharing { margin: .75rem 0 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: .65rem; overflow-wrap: anywhere; }
+.site-sharing h2 { margin: 0; font-size: 1.05rem; }
+.site-sharing label, .site-sharing input, .recipient-options small { display: block; }
+.site-sharing input { box-sizing: border-box; width: min(100%, 25rem); min-height: 2.75rem; margin: .35rem 0; padding: .5rem; font: inherit; font-size: max(1rem,16px); }
+.site-sharing button { min-height: 2.5rem; padding: .35rem .7rem; }
+.site-sharing li { margin-block: .45rem; }
+.recipient-options { list-style: none; padding: 0; margin: .25rem 0; }
+.recipient-options button { text-align: start; }

@@ -11,6 +11,7 @@ transport and capability registration. [Token verification](auth.ts) is shared a
 | Tasks | [`list_tasks`](apps/tasks/tools.ts) | Returns active tasks, visible lists, and the connected owner's Focus choices and Pacific day. |
 | Tasks | [`create_task`, `update_task`, `complete_task`](apps/tasks/tools.ts) | Creates with a stable request ID, or edits/completes at the supplied version. Household writes affect its members. |
 | Tasks | [`set_task_focus`](apps/tasks/tools.ts) | Promotes or deprioritizes a visible task for the connected owner. |
+| Sites | [`upload_private_site`](apps/sites/tools.ts) | Creates an owner-only HTML site and optional nested pages atomically. Returns its private URL. |
 
 Before invoking `create_cards`, show the exact full batch privately and get approval of the current wording.
 A client passes `approved_exact_wording: true` to attest to that conversation. The server validates the
@@ -18,7 +19,7 @@ batch and verifies the owner and saved content in the transaction. Preserve the 
 
 App-data access is scoped to the account, OAuth session and permissions the user approved
 during Connect or in Manage connections. The Edge function relays the verified client, subject, session and signed approval
-receipts to a service-only RPC. Each app enforces card ownership or task list membership. See the
+receipts to a service-only RPC. Each app checks card ownership, task list membership or the Sites upload permission. A new site has no viewers. See the
 [consent and registration guide](../../../../web/src/oauth/README.md).
 
 The [Habit Practice completion event](apps/habit-practice/events.ts), `habit.practice.round.completed`,
