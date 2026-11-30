@@ -4,7 +4,7 @@ Small personal web apps at [apps.neckardt.com](https://apps.neckardt.com/).
 
 - [Web](apps/web/) contains the React/Vite launcher, [Habit Practice](apps/web/src/apps/habit-practice/README.md)
   at `/recall/`, and the separate [OAuth consent page](apps/web/src/oauth/README.md).
-- [Private sites](/apps/web/src/apps/sites/Sites.tsx) at `/sites` displays owner- and viewer-scoped HTML. Use the [publishing skill](.agents/skills/publish-site/SKILL.md) to create pages and manage access.
+- [Private sites](/apps/web/src/apps/sites/Sites.tsx) at `/sites` displays HTML to its owner and permitted viewers. Use `upload_private_site` to create a site. Owners share by login email and give the recipient the link. Shares to missing or unconfirmed logins stay pending until the recipient signs in with the confirmed address. Manage viewers in Account → Settings → Sharing. The [publishing skill](.agents/skills/publish-site/SKILL.md) also supports updating and linking sites.
 - [Tasks](apps/web/src/apps/tasks/) at `/tasks/` uses the existing Account sign-in. Each regular account gets a private list. Household is visible to its existing members. Focus choices belong to each account.
 - [Backend](apps/backend/supabase/) contains the SQL migrations and Supabase Edge Functions.
   Generate types with `npm run db:types` at the root before checking or deploying an Edge

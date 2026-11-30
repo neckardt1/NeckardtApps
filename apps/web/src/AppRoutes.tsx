@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { Link, Route, Routes } from "react-router";
+import { SharingSettings } from "./apps/sites/SharingSettings";
 import { Sites } from "./apps/sites/Sites.tsx";
 import { Launcher } from "./shell/Launcher.tsx";
 import { Home } from "./shell/Home.tsx";
@@ -13,6 +14,7 @@ export function AppRoutes({ practice, profile }: { practice: ReactNode; profile:
     <Route path="/recall/index.html?" element={practice} />
     <Route path="/tasks/index.html?" element={<Suspense fallback={<p role="status">Loading Tasks…</p>}><Tasks /></Suspense>} />
     <Route path="/profile" element={profile} />
+    <Route path="/settings/sharing" element={<SharingSettings />} />
     <Route path="/sites" element={<Sites />} />
     <Route path="/sites/:slug/*" element={<Sites />} />
     <Route path="*" element={<section className="launcher"><h1>Page not found</h1><Link to="/apps/">All apps</Link></section>} />

@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import defaults from "@neckardt/backend/public-config" with { type: "json" };
 import { servePages } from "./serve-pages.mjs";
+import { checkSiteSharing } from "./site-sharing-browser.mjs";
 import { checkSiteAndTaskRoutes } from "./sites-browser.mjs";
 import { checkBrowserRoutes } from "./pages-browser.mjs";
 import { checkAutomaticRounds } from "./automatic-rounds-browser.mjs";
@@ -117,6 +118,9 @@ test("Pages serves one routed app and a separate OAuth consent document at both 
     await t.test("Private site deep links render in an isolated frame and share mobile navigation with Tasks and Home", {
       skip: !process.env.CHROME_BIN && !process.env.GITHUB_ACTIONS
     }, () => checkSiteAndTaskRoutes(origin, fixture.NECKARDT_APPS_SUPABASE_URL));
+    await t.test("Site sharing handles verified and pending recipients, scoped suggestions and confirmed revocation", {
+      skip: !process.env.CHROME_BIN && !process.env.GITHUB_ACTIONS
+    }, () => checkSiteSharing(origin, fixture.NECKARDT_APPS_SUPABASE_URL));
     await t.test("A paired habit survives a lost answer receipt, duplicate Finish and a second browser", {
       skip: !process.env.CHROME_BIN && !process.env.GITHUB_ACTIONS
     }, () => checkPairedHabit(origin, fixture.NECKARDT_APPS_SUPABASE_URL));
