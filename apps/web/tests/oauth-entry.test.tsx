@@ -58,7 +58,7 @@ test.each([
   const canaryCallback = 'https://chat.example.invalid/canary';
   const suiteCallback = 'https://chat.example.invalid/suite';
   const callback = kind === 'suite' ? suiteCallback : canaryCallback;
-  const offeredApps = kind === 'suite' && !data_tools.length ? ['habit_cards','tasks'] : [];
+  const offeredApps = kind === 'suite' && !data_tools.length ? ['habit_cards','sites','tasks'] : [];
   const destination = callback + (decision === 'approve' ? '?code=synthetic-code&state=synthetic-state' : '?error=access_denied&state=synthetic-state');
   const authKey = 'sb-abcdefghijklmnopqrst-auth-token';
   const roundKey = `recall.round.v2.${config.url}.${account.id}`;
@@ -143,6 +143,7 @@ test.each([
   expect(host.textContent?.includes('Complete tasks in your Private')).toBe(data_tools.includes('complete_task'));
   expect(host.textContent?.includes('Household changes are shared')).toBe(offeredApps.length > 0);
   expect(host.textContent?.includes('approve their exact wording')).toBe(offeredApps.length > 0);
+  expect(host.textContent?.includes('Upload new private HTML sites to your account.')).toBe(offeredApps.includes('sites'));
   expect(calls.map(call => call.path)).toEqual([
     '/auth/v1/token?grant_type=password', `/auth/v1/oauth/authorizations/${authorizationId}`,
     ...(kind === 'suite' ? ['/rest/v1/rpc/neckardt_mcp_client','/rest/v1/rpc/neckardt_mcp_request_apps'] : [])
@@ -178,7 +179,7 @@ test('Manage connections allows scopes only on click and disconnects only the se
   const muse = crypto.randomUUID(), chat = crypto.randomUUID(), revoked: string[] = [];
   const option = { client_id:muse, callback_url:'https://muse.example.invalid/cb', session_id:crypto.randomUUID(),
     connected_at:'2026-01-01T00:00:00Z', consent_id:crypto.randomUUID(), granted_at:'2026-01-01T00:00:00Z',
-    apps:['habit_cards','tasks'], approved:false };
+    apps:['habit_cards','sites','tasks'], approved:false };
   let approvals = 0;
   const apps = [{ id: muse, name: 'Muse' }, { id: chat, name: 'Neckardt Apps MCP' }];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -216,6 +217,7 @@ test('Manage connections allows scopes only on click and disconnects only the se
   const allow = [...host.querySelectorAll('button')].find(item => item.textContent === 'Allow app access for Muse');
   expect(host.textContent).toContain('Household changes are shared');
   expect(host.textContent).toContain('approve their exact wording');
+  expect(host.textContent).toContain('Upload new private HTML sites to your account.');
   expect(approvals).toBe(0);
   await act(async () => { allow!.click(); });
   expect(approvals).toBe(1);
