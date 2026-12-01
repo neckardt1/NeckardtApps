@@ -20,8 +20,8 @@ function timing(card: CatalogCard, cue: CatalogCard | undefined) {
   if (card.kind === 'habit-action') {
     if (cue && !cue.active) return <>Cue paused · Check-ins on hold</>;
     if (card.check_in_available) return <>Check-in ready</>;
-    if (cue && due.getTime() > Date.now()) return <>Next eligible {time} · Needs an occasion</>;
-    return <>Waiting for an occasion</>;
+    if (cue && due.getTime() > Date.now()) return <>Next eligible {time}</>;
+    return cue ? <>No check-in ready</> : <>Waiting for an occasion</>;
   }
   if (recall) return <>{due.getTime() <= Date.now() ? 'Due now' : 'Next recall'} · {time}{card.check_in_available && ' · Check-in ready'}</>;
   return card.check_in_available ? 'Check-in ready' : 'Outside scheduled recall';
@@ -149,7 +149,7 @@ export function CardBrowser({ api, editCategories = false }: { api: RecallApi; e
           </summary>
           <div className="answer-panel"><FormattedText text={card.back} /></div>
           {partner && <p className="status">Paired {cue ? 'cue' : 'action'} · {partner.front} ({partner.active ? 'active' : 'paused'}). {cue
-            ? 'This action needs an active cue and an eligible occasion.'
+            ? 'When this action is due, a study set can ask whether the cue happened.'
             : 'Pausing this cue holds the action’s check-ins.'}</p>}
           {editCategories && api.study && <CardCategories api={api.study} id={card.card_id} />}
           <div className="card-actions">
