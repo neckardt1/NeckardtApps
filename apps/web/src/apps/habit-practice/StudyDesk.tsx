@@ -71,24 +71,7 @@ export function StudyDesk({
   const [view, choose] = useAppView('home');
   const [labels, setLabels] = useState<string[] | null>(null);
   const scope = `${api.origin}.${owner}`;
-  const preference = 'recall.study-size.v1.' + scope;
-  const [size, setSize] = useState(() => {
-    try {
-      const n = Number(localStorage.getItem(preference));
-      if (Number.isInteger(n) && n >= 1 && n <= 100) return n;
-    } catch {
-      /* Use the default if storage is unavailable. */
-    }
-    return defaultReviewLimit;
-  });
-  function changeSize(value: number) {
-    setSize(value);
-    try {
-      localStorage.setItem(preference, String(value));
-    } catch {
-      /* The current set still uses the chosen size. */
-    }
-  }
+  const [chosenSize, setChosenSize] = useState(defaultReviewLimit);
   const [choosing, setChoosing] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<{ data: StudyHome | null; labels: typeof labels; refresh: number }>();
@@ -238,7 +221,7 @@ export function StudyDesk({
   const data = result?.data;
   const current = !!data && result?.labels === labels && result.refresh === refresh && !error;
   const ready = (data?.actions ?? 0) + (data?.recalls ?? 0);
-  const length = Math.min(guide ? defaultReviewLimit : size, ready, 100);
+  const length = Math.min(choosing ? chosenSize : defaultReviewLimit, ready, 100);
   const actions = Math.min(data?.actions ?? 0, length);
   const mix = [actions && count(actions, 'check-in'), length - actions && count(length - actions, 'recall')]
     .filter(Boolean)
@@ -370,6 +353,7 @@ export function StudyDesk({
   );
   function configure(label?: string) {
     setLabels(label !== undefined && all.length > 1 ? [label] : null);
+    setChosenSize(defaultReviewLimit);
     setChoosing(true);
   }
   function toggle(label: string) {
@@ -426,6 +410,9 @@ export function StudyDesk({
         )}
       </section>
       <div className="library-actions">
+        <button className="secondary" disabled={busy} onClick={() => configure()}>
+          Choose a set
+        </button>
         {latest ? (
           <button className="primary" onClick={() => open(latest.id, latest.independent)}>
             Resume set
@@ -433,9 +420,6 @@ export function StudyDesk({
         ) : (
           startButton
         )}
-        <button className="secondary" disabled={busy} onClick={() => configure()}>
-          Choose a set
-        </button>
       </div>
       {retry}
       <div className="library-summaries">
@@ -549,15 +533,15 @@ export function StudyDesk({
               max={Math.min(100, ready)}
               value={length}
               disabled={busy}
-              onChange={(e) => changeSize(Number(e.target.value))}
+              onChange={(e) => setChosenSize(Number(e.target.value))}
             />
           </label>
         )}
         {nextReview}
         {retry}
         <footer>
-          {startButton}
           {current && mix && <small>{mix}</small>}
+          {startButton}
         </footer>
       </dialog>}
     </section>

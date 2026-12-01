@@ -151,9 +151,20 @@
 .study-chooser fieldset input { flex: none; width: 1.1rem; height: 1.1rem; accent-color: var(--green); }
 .study-size { display: block; font-size: .9375rem; }
 .study-size output { float: right; font-weight: 650; }
-.study-size input { width: 100%; min-height: 44px; accent-color: var(--green); }
-.study-chooser footer { position: sticky; bottom: 0; padding: .65rem 0; background: var(--card); }
-.study-chooser footer small { margin-top: .3rem; }
+.study-size input {
+  display: block; appearance: none; box-sizing: border-box; width: 100%; height: 48px; margin: 0;
+  background: transparent; cursor: pointer; touch-action: pan-y pinch-zoom;
+}
+.study-size input::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--line); }
+.study-size input::-moz-range-track { height: 8px; border-radius: 4px; background: var(--line); }
+.study-size input::-webkit-slider-thumb {
+  appearance: none; width: 32px; height: 32px; margin-top: -12px; border-radius: 50%; background: var(--green);
+}
+.study-size input::-moz-range-thumb {
+  width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--green);
+}
+.study-chooser footer { display: flex; align-items: center; gap: .75rem; position: sticky; bottom: 0; padding: .65rem 0; background: var(--card); }
+.study-chooser footer .primary { width: auto; margin-inline-start: auto; }
 @media (max-width: 720px), (orientation: landscape) and (max-height: 480px) and (pointer: coarse) {
   .habit-practice.study-library { padding-bottom: 8rem; }
   .library-count { margin-bottom: 1.25rem; }
@@ -162,7 +173,7 @@
     z-index: 2;
     inset: auto 0 var(--mobile-nav-height) 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
     gap: 10px;
     padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
     margin: 0;

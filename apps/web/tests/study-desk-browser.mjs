@@ -81,6 +81,25 @@ export async function checkStudyDesk(db, browser, origin, remote) {
     await page.getByRole('dialog').getByText(/8 prompts available/).waitFor();
     await page.getByRole('checkbox', { name: 'All categories', exact: true }).check();
     await page.getByRole('dialog').getByText(/10 prompts available/).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const slider = page.getByRole('slider');
+    assert.equal(await slider.inputValue(), '5');
+    const bounds = await slider.boundingBox();
+    const y = bounds.y + bounds.height / 2;
+    const touch = await page.context().newCDPSession(page);
+    const drag = (type, fraction) => touch.send('Input.dispatchTouchEvent', {
+      type, touchPoints: [{ x: bounds.x + bounds.width * fraction, y }]
+    });
+    await drag('touchStart', .45);
+    await drag('touchMove', .2);
+    assert(Number(await slider.inputValue()) < 5);
+    await drag('touchMove', .8);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+    assert(Number(await slider.inputValue()) > 5);
+    await page.keyboard.press('Escape');
+    await button(page, 'Choose a set').click();
+    assert.equal(await slider.inputValue(), '5');
     await page.keyboard.press('Escape');
     assert(await button(page, 'Choose a set').evaluate(el => el === document.activeElement));
     await their.page.getByText('1 recall card across 1 category').waitFor();
@@ -215,7 +234,7 @@ export async function checkStudyDesk(db, browser, origin, remote) {
 
     // One device rates offline while the other releases the set. The original event
     // must stay in the outbox until its actual FSRS receipt arrives.
-    await button(page,'Start 2-prompt set').click();
+    await button(page,'Start 5-prompt set').click();
     const offlineSet=(await home(owner)).rounds[0].id;
     const [offlineItem]=await rpc(db,owner,'recall_study_manifest',{p_id:offlineSet});
     fault.offlineGrade=true;
