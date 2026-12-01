@@ -23,7 +23,12 @@ export default async function studySets(worker) {
   await page.getByText('Categories saved.').waitFor();
   await page.getByRole('link', { name: 'Habits home' }).click();
   await page.locator('.library-summaries').getByText(/1 prompt available/).waitFor();
-  await button('Choose a set').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const choose = button('Choose a set');
+  const left = await choose.boundingBox();
+  const right = await button('Start 1-prompt set').boundingBox();
+  assert(right.x >= left.x + left.width, 'Start should be on the right.');
+  await choose.click();
   const dialog = page.getByRole('dialog');
   await page.getByRole('checkbox', { name: /Attention/ }).uncheck();
   await page.getByText(/Field notes · 1 prompt available/).waitFor();
@@ -32,7 +37,10 @@ export default async function studySets(worker) {
   assert(await dialog.getByRole('button',{name:'No prompts available'}).isDisabled());
   await dialog.getByRole('checkbox', { name: 'All categories', exact: true }).check();
   assert.equal(await page.getByRole('slider').getAttribute('max'), '1');
-  await dialog.getByRole('button', { name: 'Start 1-prompt set' }).click();
+  const start = dialog.getByRole('button', { name: 'Start 1-prompt set' });
+  const mix = await dialog.locator('footer small').boundingBox();
+  assert((await start.boundingBox()).x >= mix.x + mix.width);
+  await start.click();
   await button('Reveal answer').click();
   await button('Habits home').click();
   await page.getByText('Saved · 0 of 1 answered').waitFor();
