@@ -20,7 +20,12 @@ The deck administrator links the action's `cue_card_id` to its owner's cue card.
 copies known card kinds from the optional import archive. Confirm the pair before linking imported
 cards. Card text alone does not identify which two cards belong together.
 
-The deck administrator supplies one UUID per real occurrence. Reuse that ID on retry.
+A due, active pair can appear in a set without a logged occasion. The set uses a logged occasion first.
+Otherwise it asks about today, at most once per Seattle day after an answer. Opening the library only previews
+the question. Starting a set reserves it, and **No opportunity** leaves the FSRS schedule intact.
+
+Explicit occasions still use one UUID per real occurrence. When annotating an occurrence already answered
+in a scheduled check-in, reuse its opportunity ID. Reuse that same ID on retry.
 To enter a check-in, bind the following SQL parameters.
 `$1` is the occasion UUID, `$2` the deck owner, `$3` the action card and `$4` the time of
 the occasion. Set `$5` to the last time an answer would still describe that occasion.

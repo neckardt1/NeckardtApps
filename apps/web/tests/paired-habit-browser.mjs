@@ -65,7 +65,7 @@ export async function rpc(db, owner, name, args = {}) {
   return JSON.parse(JSON.stringify(rows));
 }
 
-async function seed(db, cueDue) {
+async function seed(db, cueDue, logged = true) {
   const owner = randomUUID(), cue = randomUUID(), action = randomUUID();
   await db.query("insert into auth.users values($1)", [owner]);
   await db.query(`insert into flashcards_private.cards (owner_id,id,kind,front,back,due_at)
@@ -74,7 +74,7 @@ async function seed(db, cueDue) {
   await db.query(`insert into flashcards_private.cards (owner_id,id,kind,cue_card_id,front,back,due_at)
     values ($1,$2,'habit-action',$3,'Did it happen?','Check the occasion.',now()-interval '1 day')`,
       [owner, action, cue]);
-  await db.query(`insert into flashcards_private.action_opportunities (owner_id,card_id,revision,prompt,available_at)
+  if (logged) await db.query(`insert into flashcards_private.action_opportunities (owner_id,card_id,revision,prompt,available_at)
     values ($1,$2,7,'Did you do it this time?',now()-interval '1 minute')`, [owner, action]);
   return { owner, cue, action };
 }
@@ -91,6 +91,53 @@ function fixtureGrader(db, owner, token) {
     commit: args => single("recall_commit_answer", args),
     schedule: schedulerFor(fsrs)
   });
+}
+
+async function checkDueActionReservation(db) {
+  const { owner, cue, action } = await seed(db, false, false);
+  const { owner: other } = await seed(db, false, false);
+  const preview = async () => (await rpc(db, owner, "recall_study_home"))[0].recall_study_home;
+  const start = async () => {
+    const id = randomUUID();
+    await rpc(db, owner, "recall_start_study_set", { p_id:id, p_labels:null, p_size:5, p_guided:false });
+    return (await rpc(db, owner, "recall_study_manifest", { p_id:id }))[0];
+  };
+  assert.equal((await preview()).actions, 1);
+  await rpc(db, owner, "recall_set_cards_active", { p_card_ids:[cue], p_active:false });
+  assert.equal((await preview()).actions, 0);
+  await rpc(db, owner, "recall_set_cards_active", { p_card_ids:[cue], p_active:true });
+  assert.equal((await db.query("select count(*)::int n from flashcards_private.action_opportunities where owner_id=$1",[owner])).rows[0].n, 0);
+  const first = await start();
+  assert.equal(first.card_id, action);
+  assert.equal((await preview()).actions, 0);
+  assert.deepEqual(await rpc(db, other, "recall_study_manifest", { p_id:first.round_id }), []);
+  await rpc(db, owner, "recall_release_study_set", { p_id:first.round_id });
+  const resumed = await start();
+  assert.equal(resumed.opportunity_id, first.opportunity_id);
+  await rpc(db, owner, "recall_release_study_set", { p_id:resumed.round_id });
+
+  // Model a saved set from yesterday. Its prompt remains answerable on resume.
+  const overnight = await rpc(db, other, "recall_start_study_set", { p_id:randomUUID(), p_labels:null, p_size:5, p_guided:false });
+  const overnightId = overnight[0].recall_start_study_set;
+  await db.query(`update flashcards_private.action_opportunities set due_checkin_day=due_checkin_day-1,
+    available_at=available_at-interval '1 day' where owner_id=$1`,[other]);
+  const [held] = await rpc(db, other, "recall_study_manifest", { p_id:overnightId });
+  assert.equal(held.answer,null);
+  await rpc(db, other, "recall_check_in", { p_action_id:held.event_id, p_opportunity_id:held.opportunity_id,
+    p_card_id:held.card_id, p_revision:held.revision, p_outcome:"no_opportunity", p_answered_at:new Date().toISOString() });
+  await rpc(db, other, "recall_finish_round", { p_round_id:overnightId });
+  assert.equal((await rpc(db, other, "recall_study_home"))[0].recall_study_home.actions,0);
+
+  const real = randomUUID();
+  await db.query(`insert into flashcards_private.action_opportunities(owner_id,card_id,opportunity_id,prompt)
+    values($1,$2,$3,'Logged occasion')`, [owner,action,real]);
+  assert.equal((await preview()).actions, 1);
+  const logged = await start();
+  assert.equal(logged.opportunity_id, real);
+  await rpc(db, owner, "recall_check_in", { p_action_id:logged.event_id, p_opportunity_id:real,
+    p_card_id:action, p_revision:logged.revision, p_outcome:"no_opportunity", p_answered_at:new Date().toISOString() });
+  await rpc(db, owner, "recall_finish_round", { p_round_id:logged.round_id });
+  assert.equal((await preview()).actions, 0);
 }
 
 // A device can record an answer while the opportunity is valid but send it after expiry.
@@ -272,6 +319,7 @@ export async function checkPairedHabit(origin, remote) {
   let browser;
   try {
     await bootstrap(db);
+    await checkDueActionReservation(db);
     await checkLateAnswer(db, false);
     await checkLateAnswer(db, true);
     browser = await chromium.launch(process.env.CHROME_BIN
@@ -281,7 +329,7 @@ export async function checkPairedHabit(origin, remote) {
     await checkDeckControls(db, browser, origin, remote);
     for (const outcome of ["Yes", "No", "No opportunity"]) {
       const checkRetry = outcome === "Yes";
-      const { owner, cue, action } = await seed(db, checkRetry);
+      const { owner, cue, action } = await seed(db, checkRetry, false);
       if (checkRetry) {
         await db.query("select public.habit_notify_subscribe_automatic($1)", [{
           owner_id: owner, id: "fixture-sub", url: "https://example.invalid/callback",
@@ -305,6 +353,7 @@ export async function checkPairedHabit(origin, remote) {
           assert.equal(await page.getByLabel("Recall cards per round").count(), 0);
         }
         await page.getByRole("button", {name:/^Start \d+-prompt set$/}).click();
+        await page.getByText("Did it happen?", { exact: true }).waitFor();
         await click(outcome);
         if (checkRetry) {
           await click("Retry save");
@@ -331,6 +380,8 @@ export async function checkPairedHabit(origin, remote) {
         join flashcards_private.cards c on c.id=r.card_id where r.card_id=$1`, [action]);
       const { rows: answers } = await db.query("select action_id,outcome from flashcards_private.action_responses where card_id=$1", [action]);
       assert.equal(answers.length, 1);
+      const [preview] = await rpc(db, owner, "recall_round_preview");
+      assert.equal(preview.check_ins, 0, "A completed check-in cannot immediately repeat");
       assert.equal(answers[0].outcome, outcome.toLowerCase().replace(" ", "_"));
       if (outcome === "No opportunity") {
         assert.equal(reviews.length, 0);
