@@ -7,6 +7,7 @@ if (( $# < 1 || $# > 2 )); then
     exit 2
 fi
 runner=$(realpath "$(dirname "$0")/db-release.py")
+python3 "$(dirname "$runner")/test-mixed-release.py"
 plan_file=()
 if [[ $# == 2 ]]; then plan_file=("$(realpath "$2")"); fi
 docker_host=${DOCKER_HOST-unix:///var/run/docker.sock}
@@ -52,6 +53,10 @@ git init -q -b main
 git config user.name Fixture
 git config user.email fixture@example.invalid
 migrations=apps/backend/supabase/migrations
+mkdir -p apps/backend/supabase/functions/drill
+echo 'export const value = 0;' > apps/backend/supabase/functions/drill/index.ts
+echo '[functions.drill]
+verify_jwt = true' > apps/backend/supabase/config.toml
 mkdir -p "$migrations"
 initial=20260101000000_initial
 change=20260102000000_add_label

@@ -14,7 +14,21 @@ ops/db-release.py deploy <deployed-sha> <reviewed-main-sha> --apply
 4. Verify the local ledger and smoke check.
 5. Recheck the Live Beta ledger and plan, apply the same migration, then verify the live ledger and smoke check.
 
-The runner stops if any step fails. If Live Beta was touched, inspect the ledger and affected objects before retrying. A source restore requires a separate operator decision. After a host crash, check for leftover `neckardt-rehearsal-*` containers. Releases with changes to Edge Functions, Supabase config or historical migrations stop before backup.
+The runner stops if any step fails. If Live Beta was touched, inspect the ledger and affected objects before retrying. A source restore requires a separate operator decision. After a host crash, check for leftover `neckardt-rehearsal-*` containers. Supabase config and historical migration edits stop before backup.
+
+## SQL with previously deployed Edge Functions
+
+For the exact fetched Live Beta main tip, `rehearse` and `deploy` can accept one appended migration alongside edits to existing regular `.ts` sources in deployed function directories. Shared files, dependency manifests, file additions, deletions, renames and mode changes under the functions directory stop the run. Pre-merge candidate rehearsal remains SQL-only.
+
+Coordinate a hold with the writers who can deploy the affected functions. During the hold, read back their active deployments from the verified project. Compare each deployed source and its dependencies to the release, check the version and bundle digest, and pass an old-schema smoke with synthetic fixtures. Verify the JWT settings against the release’s `config.toml`. Live Beta also requires the existing gateway JWT check for `recall-grade`. If the Edge deployment came from an earlier merge, confirm its function sources still match the current reviewed main tip. Keep the detailed evidence in private operator state.
+
+Create an operator-owned mode-0600 `<release-sha>.edge.json` in the state directory. Set `project` to the verified Live Beta project ref, `base` to the deployed database SHA, `release` to the full reviewed main SHA, `migration` to the single pending filename and `apply_before` to the latest authorized time to start the SQL write in Unix seconds. Key `functions` by exactly the affected slugs. Each record contains the following evidence.
+
+- `tree` from `git rev-parse <release-sha>:apps/backend/supabase/functions/<slug>` after comparing the deployed sources.
+- `version`, `ezbr_sha256` and `verify_jwt` from the active hosted deployment.
+- `passed_smoke` identifying the passing old-schema smoke evidence.
+
+The runner checks the fetched main tip and receipt before backup and again immediately before live apply. The operator attests to hosted state. Withdraw the receipt if an affected deployment changes or the hold breaks. Keep the writers on hold until the operator has verified the SQL ledger, smoke and affected deployments, or inspected the outcome of a failure. Release the hold explicitly and remove the receipt. A retry needs fresh verification. All five database steps above still apply.
 
 ## Setup reference
 

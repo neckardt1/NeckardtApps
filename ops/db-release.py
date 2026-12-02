@@ -14,10 +14,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
+import tomllib
 from urllib.parse import quote
 from uuid import uuid4
 
 MIGRATIONS = "apps/backend/supabase/migrations"
+FUNCTIONS = "apps/backend/supabase/functions"
 CLI_VERSION = "2.75.0"
 SANDBOX_URL = "postgresql://postgres@127.0.0.1:5432/rehearsal"
 LIVE_PROJECT = "jjgepkhpvslqwzkquqaf"
@@ -302,6 +305,54 @@ def private_file(path):
     return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
 
 
+def changed_edge_functions(base, head, pending):
+    appended = {f"{MIGRATIONS}/{name}" for name in pending}
+    changes = git("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
+                  base, head, "--", "apps/backend/supabase")
+    fields = iter(changes.decode().split("\0")[:-1])
+    functions = set()
+    for header, path in zip(fields, fields, strict=True):
+        old_mode, new_mode, _, _, status = header[1:].split()
+        if path in appended:
+            require(status == "A" and new_mode == "100644", "Expected a new regular SQL migration")
+            appended.remove(path)
+            continue
+        source = re.fullmatch(FUNCTIONS + r"/([a-z][a-z0-9-]*)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.ts", path)
+        require(source and status == "M" and old_mode == new_mode == "100644",
+                "Release contains unsupported Supabase changes")
+        functions.add(source[1])
+    require(not appended, "Expected every appended migration in the release diff")
+    return functions
+
+
+def edge_receipt(state, base, head, pending, functions):
+    require(head == git("rev-parse", "refs/remotes/origin/main").decode().strip(),
+            "Mixed releases require the exact fetched main tip")
+    path = state / (head + ".edge.json")
+    require(path.exists() and private_file(path), "Missing private exact-release Edge receipt")
+    record = json.loads(path.read_bytes())
+    require(record["project"] == LIVE_PROJECT and record["base"] == base and record["release"] == head
+            and pending == [record["migration"]], "Edge receipt differs from the project or release")
+    require(type(record["apply_before"]) is int and time.time() < record["apply_before"],
+            "Edge receipt apply deadline expired")
+    evidence = record["functions"]
+    require(isinstance(evidence, dict) and set(evidence) == functions, "Edge receipt function set differs")
+    settings = tomllib.loads(git("show", f"{head}:apps/backend/supabase/config.toml").decode())["functions"]
+    for slug, item in evidence.items():
+        folder = f"{head}:{FUNCTIONS}/{slug}"
+        require(git("ls-tree", folder, "index.ts").startswith(b"100644 blob "), "Expected an existing Edge entrypoint")
+        # Live Beta keeps recall-grade's existing gateway check in addition to the function's own JWT check.
+        declared_jwt = settings[slug]["verify_jwt"]
+        require(type(declared_jwt) is bool and item["verify_jwt"] is (declared_jwt or slug == "recall-grade"),
+                "Edge receipt differs from the reviewed Live Beta JWT setting")
+        require(item["tree"] == git("rev-parse", folder).decode().strip()
+                and type(item["version"]) is int and item["version"] > 0
+                and re.fullmatch("[0-9a-f]{64}", item["ezbr_sha256"])
+                and isinstance(item["passed_smoke"], str) and item["passed_smoke"].strip(),
+                "Edge receipt needs matching source and verified deployment evidence")
+    return record
+
+
 def rehearse_candidate(args, state, cfg, before, after, pending, pinned):
     approval = state / (args.release + ".rehearsal.json")
     require(approval.exists() and private_file(approval), "Missing private exact-head rehearsal approval")
@@ -352,18 +403,20 @@ def execute(args, state):
 
     before, after = migration_files(base), migration_files(head)
     require(list(after.items())[:len(before)] == list(before.items()), "Historical migrations changed")
-    changed = git("diff", "--no-ext-diff", "--no-textconv", "--name-only", base, head, "--", "apps/backend/supabase").decode().splitlines()
     pending = list(after)[len(before):]
-    require(set(changed) == {f"{MIGRATIONS}/{name}" for name in pending},
-            "Release contains Supabase changes outside appended SQL migrations")
+    functions = changed_edge_functions(base, head, pending)
 
     cfg = json.loads((state / "config.json").read_text())
+    pinned = uses_live_baseline(cfg)
+    if functions:
+        require(args.command in ("rehearse", "deploy") and len(pending) == 1 and pinned,
+                "Mixed releases require the Live Beta main tip and one appended migration")
+        receipt = edge_receipt(state, base, head, pending, functions)
     supabase = cfg.get("supabase_rehearsal", False)
     require(type(supabase) is bool, "supabase_rehearsal must be a boolean")
     require(args.command == "backup" or not live_project_endpoint(cfg) or supabase,
             "Live Beta requires the Supabase rehearsal profile")
     if offline:
-        pinned = uses_live_baseline(cfg)
         if pinned:
             verify_git_baseline(base)
             verify_git_baseline(head)
@@ -377,7 +430,6 @@ def execute(args, state):
     env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=str(state / "root.crt"),
                PGCONNECT_TIMEOUT="10", PGPASSFILE=cfg["passfile"], NO_COLOR="1")
     print(f"{args.command} base {base} release {head}", flush=True)
-    pinned = uses_live_baseline(cfg)
     if pinned:
         verify_git_baseline(base)
         verify_git_baseline(head)
@@ -412,6 +464,9 @@ def execute(args, state):
         if args.command == "deploy" and args.apply:
             ledger("Pre-apply source", [], url, before, env, pinned=pinned)
             push("Pre-apply source", source_cli, url, pending, env)
+            if functions:
+                require(edge_receipt(state, base, head, pending, functions) == receipt,
+                        "Edge evidence changed during rehearsal")
             print("Applying rehearsed migrations to source: " + ", ".join(pending), flush=True)
             try:
                 push("Source", source_cli, url, pending, env, apply=True)
