@@ -41,7 +41,16 @@ export interface RecallApi {
   action?(event: ActionEvent, paired?: boolean): Promise<void>;
   rounds?: RoundApi;
 }
+export type LearningChoice = 'ahead' | 'aside' | 'undo' | 'finish';
+export interface LearningState {
+  repeats: number;
+  waiting: string | null;
+  undo: string | null;
+}
 export interface RoundItem {
+  learning?: LearningState;
+  returning_card?: boolean;
+  omitted?: 'aside' | 'undone' | null;
   round_id: string;
   finished_at: string | null;
   position: number;
@@ -58,6 +67,7 @@ export interface RoundItem {
   paired_action: boolean;
 }
 export interface RoundApi {
+  choose?(id: string, owner: string, choice: LearningChoice, event?: string): Promise<RoundItem[]>;
   read?(id: string, owner: string): Promise<RoundItem[]>;
   latest(): Promise<RoundItem[]>;
   open(id: string, reviewLimit?: number): Promise<RoundItem[]>;
@@ -130,7 +140,10 @@ function readManifest(result: { data: WireRoundItem[] | null; error: { code: str
     if (code === "PGRST202" || missingThisFunction) throw new MissingRoundRpc();
     throw new RecallApiError("Unable to load the saved round. Try again.", rpcStatus(code));
   }
-  const rows: unknown = result.data;
+  return manifestRows(result.data);
+}
+
+function manifestRows(rows: unknown): RoundItem[] {
   if (!Array.isArray(rows) || !rows.every(isRoundItem)) throw new Error("Invalid round item");
   rows.sort((a, b) => a.position - b.position);
   if (rows.some((row, index) => row.position !== index || row.round_id !== rows[0].round_id
@@ -158,6 +171,23 @@ export function makeRecallApi(config: PublicSupabaseConfig): RecallApi {
     }
   }
 
+  async function learningRound(id: string, owner: string, choice?: LearningChoice, event?: string) {
+    const { data, error } = await client.rpc("recall_learning_round", {
+      p_id: id, p_owner: owner, ...(choice ? {p_operation: choice} : {}), ...(event ? {p_event: event} : {})
+    });
+    if (!choice && error?.code === "PGRST202") return null;
+    if (error) throw new RecallApiError("Could not update the study set. Refresh to check its saved state.", rpcStatus(error.code));
+    if (!record(data) || !revision(data.repeats) || !(data.undo === null || typeof data.undo === "string")) throw new Error("Invalid learning state");
+    const waiting = data.waiting;
+    if (waiting !== null && typeof waiting !== "string") throw new Error("Invalid retry");
+    const rows = manifestRows(data.items);
+    if (rows[0]?.round_id !== id) throw new Error("Saved set unavailable.");
+    if (rows.some(row => row.item_kind === "review")) {
+      rows[0].learning = {repeats: data.repeats, undo: data.undo, waiting};
+    }
+    return rows;
+  }
+
   return {
     origin: config.url,
     study: {
@@ -174,6 +204,10 @@ export function makeRecallApi(config: PublicSupabaseConfig): RecallApi {
         });
         if (error || (data !== null && typeof data !== "string")) throw new Error("Could not confirm the study set.");
         return data;
+      },
+      async setNewLimit(owner, limit) {
+        const { data, error } = await client.rpc("recall_set_new_limit", {p_owner: owner, p_limit: limit});
+        if (error || data !== limit) throw new Error("Could not save the daily new-card limit.");
       },
       async release(owner, id) {
         const {data,error} = await client.rpc("recall_release_study_set",{p_owner:owner,p_id:id});
@@ -225,7 +259,14 @@ export function makeRecallApi(config: PublicSupabaseConfig): RecallApi {
       return minutes as ReviewIntervals;
     },
     rounds: {
+      async choose(id, owner, choice, event) {
+        const rows = await learningRound(id, owner, choice, event);
+        if (!rows) throw new Error("Learning steps unavailable.");
+        return rows;
+      },
       async read(id, owner) {
+        const learning = await learningRound(id, owner);
+        if (learning) return learning;
         const rows = readManifest(await client.rpc("recall_study_manifest", {p_owner:owner,p_id:id}), "recall_study_manifest");
         if (rows[0]?.round_id !== id) throw new Error("Saved set unavailable.");
         return rows;

@@ -3,7 +3,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { chromium } from "playwright-core";
 import { createEvents } from "../../backend/supabase/functions/neckardt-apps-mcp/apps/habit-practice/events.ts";
-import { bootstrap, openBrowser } from "./paired-habit-browser.mjs";
+import { rpc, bootstrap, openBrowser } from "./paired-habit-browser.mjs";
 import { checkLongCardLayout, longBack, longFront } from "./hosted-scenarios/long-card.mjs";
 import { checkNewCardIntervals } from "./hosted-scenarios/review-intervals.mjs";
 
@@ -58,6 +58,7 @@ export async function checkAutomaticRounds(origin, remote) {
     await bootstrap(db);
     const owner = randomUUID();
     await db.query("insert into auth.users values ($1)", [owner]);
+    await rpc(db, owner, "recall_set_new_limit", {p_limit:10});
     const callback = callbackFixture(db, owner);
     browser = await chromium.launch(process.env.CHROME_BIN
       ? {executablePath:process.env.CHROME_BIN} : {channel:"chrome"});
@@ -86,6 +87,7 @@ export async function checkAutomaticRounds(origin, remote) {
           assert.equal((await db.query("select 1 from habit_notify.deliveries d join flashcards_private.round_items i using(owner_id,round_id) where i.card_id=$1",[card])).rows.length,0);
           await button("Retry save").click();
         }
+        await button("Finish").click();
         await page.getByRole("heading",{name:"Saved.",exact:true}).waitFor();
         if (retry) assert.deepEqual(fault.reviewAttempts,[fault.reviewAttempts[0],fault.reviewAttempts[0]]);
         const { rows } = await db.query("select grade,reviewed_at,next_due_at from flashcards_private.reviews where owner_id=$1 and card_id=$2",[owner,card]);

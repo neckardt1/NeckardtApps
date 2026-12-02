@@ -1,13 +1,15 @@
 import { grades, type DueCard, type Grade, type ReviewEvent } from './review-session.ts';
 import { restoreRound } from './server-round.ts';
-import { defaultReviewLimit, MissingRoundRpc, type ActionEvent, type Opportunity, type RecallApi, type RoundItem } from './recall-api.ts';
+import { defaultReviewLimit, MissingRoundRpc, type ActionEvent, type Opportunity, type LearningChoice, type LearningState, type RecallApi, type RoundItem } from './recall-api.ts';
 
 export type Save = { kind: 'review'; event: ReviewEvent; status: 'pending' | 'failed' | 'conflict' | 'saved' | 'superseded' }
   | { kind: 'action'; event: ActionEvent; status: 'pending' | 'failed' | 'conflict' | 'saved' | 'superseded' };
 export type Round = {
   version: 2; id: string; server?: boolean;
-  cards: (DueCard & { event_id?: string })[];
-  opportunities: (Opportunity & { event_id?: string; paired?: boolean })[];
+  cards: (DueCard & { event_id?: string; graded?: boolean })[];
+  learning?: LearningState;
+  refreshLearning?: boolean;
+  opportunities: (Opportunity & { event_id?: string; paired?: boolean; answered?: boolean })[];
   summary?: { reviews: number; actions: number; superseded: number; released?: number };
   cardIndex: number; opportunityIndex: number; revealed: boolean;
   started: boolean; finished: boolean; saves: Save[];
@@ -23,7 +25,13 @@ export function allAnswered(round: Round) {
 }
 export function verified(round: Round) { return round.saves.every(save => save.status === 'saved' || save.status === 'superseded'); }
 export function currentKey(round: Round) {
-  return round.opportunities[round.opportunityIndex]?.opportunity_id ?? round.cards[round.cardIndex]?.card_id ?? null;
+  const card = round.cards[round.cardIndex];
+  return round.opportunities[round.opportunityIndex]?.opportunity_id ?? (round.learning ? card?.event_id : card?.card_id) ?? null;
+}
+export function recallProgress(round: Round) {
+  const graded = round.cards.filter(card => card.graded);
+  return { distinct: new Set(graded.map(card => card.card_id)).size, attempts: graded.length,
+    total: new Set(round.cards.map(card => card.card_id)).size };
 }
 function valid(value: unknown): value is Round {
   if (!value || typeof value !== 'object') return false;
@@ -166,6 +174,7 @@ export function makeDurableSession({ storage, key, api, manifestId, manifestOwne
         const card = r.cards[r.cardIndex];
         r.saves.push({ kind: 'review', status: 'pending', event: { review_id: card.event_id ?? crypto.randomUUID(), card_id: card.card_id,
           revision: card.revision, grade, reviewed_at: new Date().toISOString() } });
+        if (r.learning) { card.graded = true; r.refreshLearning = true; }
         r.cardIndex++; r.revealed = false;
         return r;
       });
@@ -178,6 +187,7 @@ export function makeDurableSession({ storage, key, api, manifestId, manifestOwne
         r.started = true;
         r.saves.push({ kind: 'action', status: 'pending', event: { action_id: opportunity.event_id ?? crypto.randomUUID(), opportunity_id: opportunity.opportunity_id,
           card_id: opportunity.card_id, revision: opportunity.revision, outcome, answered_at: new Date().toISOString() } });
+        if (r.learning) opportunity.answered = true;
         r.opportunityIndex++;
         return r;
       });
@@ -193,6 +203,18 @@ export function makeDurableSession({ storage, key, api, manifestId, manifestOwne
         onChange(null);
       });
     },
+    async chooseLearning(id: string, choice: LearningChoice, event?: string) {
+      if (!manifestOwner || !api.rounds) throw new Error('Learning steps unavailable.');
+      const remote = api.rounds;
+      return lock(key + '.network', async () => {
+        const round = read();
+        if (!active() || !round?.learning || round.id !== id || round.finished || !verified(round)) return;
+        if (choice === 'finish' && (!allAnswered(round) || round.refreshLearning)) return;
+        if (!remote.choose) throw new Error('Learning steps unavailable.');
+        const rows = await remote.choose(id, manifestOwner, choice, event);
+        await update(r => r?.id === id ? restoreRound(rows, r) : r);
+      });
+    },
     async retry() {
       await update(r => { r?.saves.forEach(s => { if (s.status === 'failed') s.status = 'pending'; }); return r; });
       return this.flush();
@@ -204,6 +226,13 @@ export function makeDurableSession({ storage, key, api, manifestId, manifestOwne
           const save = round?.saves.find(s => s.status === 'pending');
           if (!round || round.finished) return;
           if (!save) {
+            if (round.learning) {
+              if (round.refreshLearning && verified(round) && manifestOwner && api.rounds?.read) {
+                const rows = await api.rounds.read(round.id, manifestOwner);
+                await update(r => r?.id === round.id ? restoreRound(rows, r) : r);
+              }
+              return;
+            }
             if (!allAnswered(round) || !verified(round) ||
                 !(round.cards.length || round.opportunities.length || round.saves.length)) return;
             let rows: RoundItem[] | null = null;
@@ -232,7 +261,10 @@ export function makeDurableSession({ storage, key, api, manifestId, manifestOwne
           await update(r => {
             if (r?.id === round.id) {
               const current = r.saves.find(s => saveId(s) === saveId(save));
-              if (current && current.status !== 'saved' && current.status !== 'superseded') current.status = status;
+              if (current && current.status !== 'saved' && current.status !== 'superseded') {
+                current.status = status;
+                if (r.learning && save.kind === 'review' && status === 'saved') r.refreshLearning = true;
+              }
             }
             return r;
           });

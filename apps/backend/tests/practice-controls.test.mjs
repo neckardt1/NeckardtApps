@@ -31,6 +31,7 @@ test("the next round, card status and reversible selection agree for the signed-
       await db.exec(await readFile(new URL(file, dir), "utf8"));
     }
     await query("insert into auth.users values ($1),($2)", [owner, other]);
+    await query("update flashcards_private.app_owner set daily_new_limit=20 where owner_id=$1",[owner]);
     await query(`insert into flashcards_private.cards(owner_id,id,kind,front,back,due_at)
       values ($1,$2,'habit-recall','Cue','Answer',now()-interval '3 days'),
         ($1,$3,'habit-action','Legacy','Ledger only',now()),
