@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 
@@ -64,12 +65,20 @@ tree = runner.git("ls-tree", "-z", f"{base}:{runner.MIGRATIONS}")
 migrations = Path(runner.MIGRATIONS)
 candidate = "20261129120000_fixture_note.sql"
 (migrations / candidate).write_text("alter table public.fixture add column note text;\n")
-shell("git", "add", str(migrations / candidate))
+source = Path(runner.FUNCTIONS) / "drill/index.ts"
+source.write_text("export const value = 1;\n")
+shell("git", "add", str(migrations / candidate), str(source))
 shell("git", "commit", "-qm", "append fixture migration")
 head = shell("git", "rev-parse", "HEAD")
 shell("git", "update-ref", "refs/remotes/origin/main", head)
 (state / "checks" / f"{base}.restore.sql").write_text("select count(*)=3 from public.fixture;")
 (state / "checks" / f"{head}.smoke.sql").write_text("select count(note)=0 from public.fixture;")
+receipt = state / f"{head}.edge.json"
+evidence = dict(tree=shell("git", "rev-parse", f"{head}:{runner.FUNCTIONS}/drill"), version=1,
+                ezbr_sha256="a" * 64, verify_jwt=True, passed_smoke="synthetic old-schema smoke")
+record = dict(project=runner.LIVE_PROJECT, base=base, release=head, migration=candidate,
+              apply_before=int(time.time()) + 3600, functions={"drill": evidence})
+receipt.write_text(json.dumps(record))
 args = argparse.Namespace(command="deploy", base=base, release=head, apply=False)
 
 # Only this test process substitutes synthetic digests and selects its loopback fixture.
@@ -126,6 +135,19 @@ with patch.object(runner, "uses_live_baseline", lambda config: config == cfg), \
     deploy()
     assert shell(*db, data=f"select count(*) from {history}") == "2"
     args.apply = True
+    # A different, individually valid receipt after rehearsal must stop the actual source apply.
+    original_rehearse = runner.rehearse
+    def change_deployment(*params):
+        original_rehearse(*params)
+        evidence["version"] += 1
+        receipt.write_text(json.dumps(record))
+    with patch.object(runner, "rehearse", change_deployment):
+        rejected(deploy, "Edge evidence changed during rehearsal")
+    # Also stop a stale fetched release at the same gate, without repeating the restore for this case.
+    with patch.object(runner, "rehearse", lambda *_: shell("git", "update-ref", "refs/remotes/origin/main", base)):
+        rejected(deploy, "exact fetched main tip")
+    shell("git", "update-ref", "refs/remotes/origin/main", head)
+    assert shell(*db, data=f"select count(*) from {history}") == "2"
     deploy()
     assert shell(*db, data=f"select string_agg(name,',' order by version) from {history}") == \
         "initial,fixture_hosted_only,fixture_note"
