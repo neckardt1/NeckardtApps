@@ -3,7 +3,7 @@ import { useAppHomeBusy, useAppView } from '../../shell/app-navigation';
 import { useSiteSession } from '../../shell/session';
 import { App } from './App';
 import { CardBrowser } from './CardBrowser';
-import { allAnswered, makeDurableSession, readStoredRound, unfinished, verified } from './durable-session';
+import { allAnswered, recallProgress, makeDurableSession, readStoredRound, unfinished, verified } from './durable-session';
 import { defaultReviewLimit, type RecallApi } from './recall-api';
 import type { SavedSet, Stages, StudyHome } from './study-data';
 import './study-desk.css';
@@ -39,14 +39,20 @@ function deviceSets(scope: string): DeviceSet[] {
     if (key !== primary && (!key.startsWith(prefix) || key.endsWith('.dismissed'))) continue;
     const local = readStoredRound(localStorage, key);
     if (!local?.server || !unfinished(local)) continue;
+    const progress = local.learning && recallProgress(local);
+    // A cursor also advances over expired check-ins. Count actual responses separately.
+    const answered = progress
+      ? progress.distinct + local.opportunities.filter(item => item.answered).length
+      : local.cardIndex + local.opportunityIndex - (local.summary?.superseded ?? 0) - (local.summary?.released ?? 0);
     sets.push({
       key,
       id: local.id,
       independent: key !== primary,
       labels: null,
-      answered: local.cardIndex + local.opportunityIndex - (local.summary?.superseded ?? 0) - (local.summary?.released ?? 0),
-      drain: local.saves.some((save) => save.status === 'pending') || (allAnswered(local) && verified(local)),
-      total: local.cards.length + local.opportunities.length,
+      answered,
+      attempts: progress?.attempts,
+      drain: local.saves.some((save) => save.status === 'pending') || (!local.learning && allAnswered(local) && verified(local)) || !!local.refreshLearning,
+      total: (progress?.total ?? local.cards.length) + local.opportunities.length,
       superseded: local.summary?.superseded ?? 0,
       sync: !verified(local)
     });
@@ -71,6 +77,7 @@ export function StudyDesk({
   const [view, choose] = useAppView('home');
   const [labels, setLabels] = useState<string[] | null>(null);
   const scope = `${api.origin}.${owner}`;
+  const [limitError, setLimitError] = useState('');
   const [chosenSize, setChosenSize] = useState(defaultReviewLimit);
   const [choosing, setChoosing] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -95,13 +102,14 @@ export function StudyDesk({
   const target = /^(guided|study)\/([0-9a-f-]{36})$/i.exec(view);
   const home = () => {
     setChoosing(false);
+    setLimitError('');
     setLabels(null);
     setRefresh((n) => n + 1);
     choose('home');
   };
   useAppHomeBusy(busy);
   useEffect(() => {
-    if (!api.study || view !== 'home') return;
+    if (!api.study || (view !== 'home' && view !== 'browse')) return;
     const controller = new AbortController();
     setError('');
     void api.study
@@ -190,7 +198,7 @@ export function StudyDesk({
     if (current()) exit();
   }
   if (!api.study || result?.data === null || view === 'review') return <>{legacy}</>;
-  if (view === 'browse') return <CardBrowser api={api} editCategories />;
+  if (view === 'browse') return <CardBrowser api={api} editCategories learning={result?.data?.learning} />;
   if (target)
     return (
       <App
@@ -227,6 +235,19 @@ export function StudyDesk({
     .filter(Boolean)
     .join(' · ');
   const open = (id: string, independent: boolean) => choose((independent ? 'study/' : 'guided/') + id);
+  async function saveLimit(value: number) {
+    if (!api.study?.setNewLimit || !isCurrent() || busy) return;
+    setBusy(true);
+    setLimitError('');
+    try {
+      await api.study.setNewLimit(owner, value);
+      if (isCurrent() && active.current) setRefresh(n => n + 1);
+    } catch {
+      if (isCurrent() && active.current) setLimitError('Could not save the daily limit. Try again.');
+    } finally {
+      if (isCurrent() && active.current) setBusy(false);
+    }
+  }
   async function start() {
     if (!api.study || !current || busy || !length || !isCurrent()) return;
     setBusy(true);
@@ -366,7 +387,7 @@ export function StudyDesk({
     return (
       <small>
         {!local && 'Saved · '}
-        {Math.max(r.answered, local?.answered ?? 0)} of {r.total} answered{local && ' · Answers to sync'}
+        {r.answered} of {r.total} answered{r.attempts !== undefined && ` · ${count(r.attempts, 'recall attempt')}`}{local && ' · Answers to sync'}
         {r.superseded > 0 && ` · ${r.superseded} superseded`}
       </small>
     );
@@ -434,6 +455,7 @@ export function StudyDesk({
             <>
               <p>All categories · {availability}</p>
               {current && mix && <small>{mix}</small>}
+              {data.learning && data.recalls > 0 && data.actions < length && <small>Short recall steps can repeat in this set.</small>}
               {nextReview}
             </>
           )}
@@ -460,6 +482,9 @@ export function StudyDesk({
           <small>
             {s.longer} of {total} cards at long intervals
           </small>
+          {data.learning && <p>First-attempt retention · 30 days<br /><strong>
+            {data.learning.tested ? `${Math.round(100 * data.learning.retained / data.learning.tested)}% (${data.learning.retained}/${data.learning.tested})` : 'No previously studied cards tested yet'}
+          </strong></p>}
           <details className="study-day">
             <summary>{count(data.today_recalls + data.today_actions, 'answer')} today · View details</summary>
             <ul className="study-legend">
@@ -524,9 +549,18 @@ export function StudyDesk({
         <p role="status">
           {scopeName} · {availability}
         </p>
+        {data.learning && <form onSubmit={event => {
+          event.preventDefault();
+          void saveLimit(Number(new FormData(event.currentTarget).get('dailyLimit')));
+        }}>
+          <label>New cards per Pacific day <input key={data.learning.daily_limit} name="dailyLimit" type="number" required min="0" max="100" step="1" defaultValue={data.learning.daily_limit} /></label>
+          <button className="text-button" type="submit" disabled={busy}>Save limit</button>
+          <small>{count(data.learning.introduced, 'new card')} studied today. Open sets keep their reserved cards.</small>
+          {limitError && <p role="alert">{limitError}</p>}
+        </form>}
         {current && ready > 0 && (
           <label className="study-size">
-            Prompts in this set <output>{length}</output>
+            {data.learning ? 'Initial prompts' : 'Prompts in this set'} <output>{length}</output>
             <input
               type="range"
               min="1"

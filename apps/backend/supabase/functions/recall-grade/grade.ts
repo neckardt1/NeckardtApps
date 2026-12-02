@@ -77,7 +77,9 @@ export function schedulerFor(lib: typeof import("ts-fsrs")) {
   const serialize = (value: unknown): Json => JSON.parse(JSON.stringify(value));
   return (snapshot: AnswerRow, grade: Grade, when: string): Schedule => {
     let card: Card;
-    if (snapshot.kind === "new_card" && snapshot.revision === 0 && snapshot.scheduler_state === null) {
+    const pristine = snapshot.kind === "new_card" && snapshot.revision === 0;
+    const restored = snapshot.kind === "restored_new_card" && snapshot.revision >= 2;
+    if ((pristine || restored) && snapshot.scheduler_state === null) {
       card = lib.createEmptyCard(new Date(snapshot.due_at));
     } else if (snapshot.kind === "studied_card") {
       card = hydrateCard(snapshot.scheduler_state, snapshot.due_at);

@@ -53,9 +53,29 @@ any selected category. The card and its FSRS schedule are shared across those ca
 categories, expand a card in **Browse all cards** and select **Edit categories**. Existing cards
 appear under Uncategorized until the owner assigns a label.
 
-The size in **Choose a set** limits the total number of prompts, including eligible check-ins. Five is the initial
-size. Each saved set keeps its original items and answer receipts. A new set draws from the
-remaining prompts. **Habits home** bookmarks the round. **End this set** releases its unanswered
+**Choose a set** starts with up to five prompts by default, including eligible check-ins.
+Due memory reviews take priority over new cards. The separate **New cards per Pacific day**
+setting defaults to five across all sets and categories. An open set reserves its ungraded new cards.
+Changing the limit applies to future sets. A limit of zero gives those sets only existing reviews and eligible check-ins.
+
+A fact or habit cue can return in the same set when FSRS schedules a short learning or relearning
+step. Other cards provide spacing. When only a short step remains, **Review now** accepts a repeat
+up to 20 minutes early. **Finish** closes the set and keeps the card's scheduled due time.
+Progress counts each distinct graded card once and each effective grade as one attempt.
+
+**Set aside until tomorrow** skips one memory card through the end of the Pacific day and preserves
+its schedule. **Undo last grade** restores the previous schedule and gives the card a fresh attempt
+in the open set. A later grade of that card takes precedence. Check-ins use their own occasion controls.
+
+Habits home shows first-attempt retention for the last 30 Pacific dates. The first grade for each
+previously studied card each day counts once. First exposures are excluded. A card missed on three
+distinct days in that window appears under **Flagged for rewriting** in Browse and stays active.
+
+An authorized suite connection with Habit Practice access can read the same learning progress,
+identify which cards need rewriting, adjust the daily limit, or apply a requested set correction.
+Use the app to reveal and grade a memory card.
+
+A new set draws from the remaining prompts. **Habits home** bookmarks the round. **End this set** releases its unanswered
 prompts and keeps its recorded answers. In the daily guide, **Skip for today** also releases the
 remaining prompts, returns to suite Home, and dismisses that device’s reminder for the Pacific day.
 A device that was offline can still send an answer it recorded before the set ended, using its
@@ -67,7 +87,8 @@ filter the list, choose **Select cards**, select the results, then choose **Paus
 **Paused** to resume them. Both cards in a pair must be active for check-ins. The cue can still
 appear for recall while its action is paused. Pausing and resuming keep due dates and review history.
 
-After the final response is acknowledged, the browser records the round’s completion and shows its summary.
+Finish records a memory set's completion after the server acknowledges its responses. Check-in-only
+sets finish automatically after the final response.
 If the tab closes during a save, Continue round restores the outstanding work. Starting a new round checks for newly due cards. An active automatic Dot subscription receives new completed rounds
 through the existing notification service.
 
@@ -83,6 +104,11 @@ GitHub Pages deploys the web app. Until the round RPCs are installed, a new brow
 to use the existing review flow. In the [backend workspace](../../../../backend/supabase/),
 apply the paired-habit and round migrations in order, generate database types, and deploy
 `recall-grade`. Verify a synthetic paired check-in and round before linking real cards.
+For the same-session learning release, deploy and verify the compatible `recall-grade` function
+and the updated `neckardt-apps-mcp` against the previous schema first. Then run the reviewed SQL migration through the release gates.
+Its RPC enables the learning controls on compatible web clients. Run the `recall-learning`
+fixture on the migrated target. After SQL activation, a card restored by Undo can still require the compatible grader.
+Keep it deployed during a web rollback.
 Check the live migration ledger before applying a migration with an older equivalent.
 
 A frontend rollback does not roll back the database or revoke already-open

@@ -1,12 +1,55 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { checkLearningSession } from './hosted-scenarios/recall-learning.mjs';
 import { checkBottomAction } from './mobile-layout.mjs';
-import { openBrowser, rpc } from './paired-habit-browser.mjs';
+import { fixtureGrader, openBrowser, rpc } from './paired-habit-browser.mjs';
+
+async function checkDueRetryAfterReload(db, browser, origin, remote) {
+  const owner = randomUUID();
+  await db.query('insert into auth.users(id) values ($1)', [owner]);
+  for (const [index, front] of ['First memory', 'Second memory', 'Third memory'].entries()) {
+    await db.query(`insert into flashcards_private.cards(owner_id,front,back,due_at)
+      values($1,$2,'Fixture answer',now()-interval '1 day'+$3*interval '1 second')`, [owner,front,index]);
+  }
+  const gate = Promise.withResolvers();
+  const fault = { gradeGate: gate.promise };
+  const {page,context} = await openBrowser(browser,origin,remote,db,owner,fault);
+  const button = name => page.getByRole('button',{name,exact:true});
+  const heading = name => page.getByRole('heading',{name,exact:true});
+  try {
+    await button('Start 3-prompt set').click();
+    await heading('First memory').waitFor();
+    await page.clock.setFixedTime(new Date(Date.now()-75_000));
+    await button('Reveal answer').click();
+    await button('Again').click();
+    // The next known prompt is usable while the first network receipt is still outstanding.
+    await heading('Second memory').waitFor();
+    await button('Reveal answer').click();
+    gate.resolve();
+    await page.clock.setFixedTime(new Date());
+    await button('Easy').click();
+    await heading('First memory').waitFor();
+    await page.reload();
+    await button('Resume set').click();
+    await heading('First memory').waitFor();
+    await button('Reveal answer').click();
+    await button('Easy').click();
+    await heading('Third memory').waitFor();
+    await button('Set aside until tomorrow').click();
+    await button('Finish').click();
+    await page.getByText(/2 of 3 cards studied · 3 attempts/).waitFor();
+  } finally {
+    gate.resolve();
+    await context.close();
+  }
+}
 
 export async function checkStudyDesk(db, browser, origin, remote) {
+  await checkDueRetryAfterReload(db,browser,origin,remote);
   const owner = randomUUID(),
     other = randomUUID();
   await db.query('insert into auth.users values ($1),($2)', [owner, other]);
+  await rpc(db,owner,'recall_set_new_limit',{p_limit:10});
   const labels = [
     ['Blue'],
     ['Green'],
@@ -221,10 +264,15 @@ export async function checkStudyDesk(db, browser, origin, remote) {
     await db.query("insert into flashcards_private.cards(owner_id,front,back) values($1,'Another fixture','Answer')",[other]);
     await otherPage.reload();
     await button(otherPage,'Choose a set').click();
+    await otherPage.getByRole('spinbutton', {name:'New cards per Pacific day'}).fill('1');
+    await button(otherPage,'Save limit').click();
+    await otherPage.getByRole('dialog').getByText(/1 prompt available/).waitFor();
+    await otherPage.getByRole('spinbutton', {name:'New cards per Pacific day'}).fill('5');
+    await button(otherPage,'Save limit').click();
+    await otherPage.getByRole('dialog').getByText(/2 prompts available/).waitFor();
     await otherPage.getByRole('slider').fill('1');
     await otherPage.getByRole('dialog').getByRole('button', { name: 'Start 1-prompt set' }).click();
-    await button(otherPage,'Reveal answer').click();
-    await button(otherPage,'Good').click();
+    await checkLearningSession(otherPage);
     await otherPage.getByRole('heading',{name:'Saved.'}).waitFor();
     assert.equal((await home(other)).guided_finished_at,null);
     assert.equal((await home(other)).recalls,1);
@@ -236,11 +284,23 @@ export async function checkStudyDesk(db, browser, origin, remote) {
     // must stay in the outbox until its actual FSRS receipt arrives.
     await button(page,'Start 5-prompt set').click();
     const offlineSet=(await home(owner)).rounds[0].id;
-    const [offlineItem]=await rpc(db,owner,'recall_study_manifest',{p_id:offlineSet});
+    const offlineItems=await rpc(db,owner,'recall_study_manifest',{p_id:offlineSet});
+    const [offlineItem]=offlineItems;
     fault.offlineGrade=true;
     await button(page,'Reveal answer').click();
     await button(page,'Good').click();
     await page.getByText('1 save needs a retry.').waitFor();
+    const otherDevice=fixtureGrader(db,owner,'other-device');
+    for (const item of offlineItems.slice(2,4)) {
+      const receipt=await otherDevice(new Request('https://fixture.invalid/grade',{
+        method:'POST',headers:{authorization:'Bearer other-device'},body:JSON.stringify({
+          review_id:item.event_id,card_id:item.card_id,revision:item.revision,grade:'easy',reviewed_at:new Date().toISOString()
+        })
+      }));
+      assert.equal(receipt.status,200);
+    }
+    await button(page,'Habits home').click();
+    await page.getByText('2 of 5 answered · 2 recall attempts · Answers to sync').waitFor();
     await second.page.goto(origin+'/recall/');
     await button(second.page,'Resume set').click();
     await button(second.page,'End this set').click();
@@ -256,7 +316,7 @@ export async function checkStudyDesk(db, browser, origin, remote) {
     assert.equal(afterRelease[0].event_id,offlineItem.event_id);
     assert.equal(afterRelease[0].answer,'medium');
     assert.equal(afterRelease[1].answer,'released');
-    assert.equal((await home(owner)).today_recalls,5);
+    assert.equal((await home(owner)).today_recalls,7);
   } finally {
     await Promise.all([first.context.close(), second.context.close(), their.context.close()]);
   }

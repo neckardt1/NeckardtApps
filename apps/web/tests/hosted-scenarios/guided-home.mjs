@@ -48,9 +48,15 @@ export default async function guidedHome(worker) {
   }, { project: worker.config.url, id });
   const button = name => page.getByRole("button", { name, exact: true });
   const reminder = page.getByRole("link", { name: "Habit Practice", exact: true });
+  const isFinish = request => {
+    if (request.method() !== "POST") return false;
+    const path = new URL(request.url()).pathname;
+    return path.endsWith("/rpc/recall_finish_round")
+      || (path.endsWith("/rpc/recall_learning_round") && request.postDataJSON()?.p_operation === "finish");
+  };
   const finishCalls = [];
   const observe = request => {
-    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/rpc/recall_finish_round")) finishCalls.push(request);
+    if (isFinish(request)) finishCalls.push(request);
   };
   const cdp = await page.context().newCDPSession(page);
   page.on("request", observe);
@@ -142,8 +148,12 @@ export default async function guidedHome(worker) {
     await page.getByText("Fixture answer", { exact: true }).waitFor();
     const [grade, finished] = await Promise.all([
       page.waitForResponse(r => r.url().endsWith("/functions/v1/recall-grade") && r.request().postDataJSON()?.grade === "medium"),
-      page.waitForResponse(r => r.url().includes("/rpc/recall_finish_round") && r.request().method() === "POST"),
-      button("Good").click(),
+      page.waitForResponse(r => isFinish(r.request())),
+      (async () => {
+        const learning = await button("Set aside until tomorrow").isVisible();
+        await button("Good").click();
+        if (learning) await button("Finish").click();
+      })(),
     ]);
     assert(grade.ok() && finished.ok());
     const receipt = await grade.json();

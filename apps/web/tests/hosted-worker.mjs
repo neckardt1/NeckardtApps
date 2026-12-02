@@ -100,7 +100,11 @@ export async function gradeRound(worker, card, revealed = false) {
   const receipt = await response.json();
   assert.equal(receipt.card_id, card);
   assert.equal(receipt.revision, 1);
-  await page.getByRole("heading", { name: "Saved.", exact: true }).waitFor();
+  const saved = page.getByRole("heading", { name: "Saved.", exact: true });
+  const finish = page.getByRole("button", { name: "Finish", exact: true });
+  await saved.or(finish).waitFor();
+  if (await finish.isVisible()) await finish.click();
+  await saved.waitFor();
 }
 
 export async function smoke(workers) {

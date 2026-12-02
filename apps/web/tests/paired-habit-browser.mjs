@@ -10,7 +10,7 @@ import { checkStudyDesk } from "./study-desk-browser.mjs";
 import { checkNewCardIntervals } from "./hosted-scenarios/review-intervals.mjs";
 
 const migrations = new URL("../../backend/supabase/migrations/", import.meta.url);
-const studyRpcs = new Set(["recall_study_home","recall_start_study_set","recall_study_manifest","recall_card_categories","recall_release_study_set"]);
+const studyRpcs = new Set(["recall_learning_round","recall_set_new_limit","recall_study_home","recall_start_study_set","recall_study_manifest","recall_card_categories","recall_release_study_set"]);
 const userRpcs = new Set([...studyRpcs,"recall_action_queue","recall_latest_round", "recall_open_round", "recall_finish_round",
   "recall_browse_cards", "recall_round_preview", "recall_set_cards_active", "recall_record_action", "recall_check_in", "recall_due", "recall_opportunities"]);
 
@@ -79,7 +79,7 @@ async function seed(db, cueDue, logged = true) {
   return { owner, cue, action };
 }
 
-function fixtureGrader(db, owner, token) {
+export function fixtureGrader(db, owner, token) {
   const single = async (name, args) => {
     const rows = await rpc(db, null, name, args);
     assert.equal(rows.length, 1);
@@ -187,6 +187,7 @@ export async function openBrowser(browser, origin, remote, db, owner, fault = {}
     try {
       const args = req.postDataJSON();
       if (url.pathname === "/functions/v1/recall-grade") {
+        if (args?.grade && fault.gradeGate) await fault.gradeGate;
         if (fault.offlineGrade && args?.grade) return route.abort("failed");
         const response = await handler(new Request(req.url(), {
           method: "POST", headers: req.headers(), body: JSON.stringify(args)
@@ -211,13 +212,13 @@ export async function openBrowser(browser, origin, remote, db, owner, fault = {}
         fault.loseActivityReceipt = false;
         return route.abort("failed");
       }
-      if (name === "recall_finish_round" && fault.duplicateFinish) {
+      if ((name === "recall_finish_round" || (name === "recall_learning_round" && args.p_operation === "finish")) && fault.duplicateFinish) {
         const replay = await rpc(db, owner, name, args);
         assert.deepEqual(replay, rows);
-        fault.finished = args.p_round_id;
+        fault.finished = args.p_round_id ?? args.p_id;
       }
       let result = rows;
-      if (["recall_record_action","recall_set_cards_active","recall_study_home","recall_start_study_set","recall_release_study_set","recall_card_categories"].includes(name)) result = rows[0][name];
+      if (["recall_learning_round","recall_set_new_limit","recall_record_action","recall_set_cards_active","recall_study_home","recall_start_study_set","recall_release_study_set","recall_card_categories"].includes(name)) result = rows[0][name];
       if (req.headers().accept?.includes("vnd.pgrst.object")) {
         assert.equal(rows.length, 1);
         result = rows[0];
@@ -236,6 +237,7 @@ export async function openBrowser(browser, origin, remote, db, owner, fault = {}
 
 async function checkDeckControls(db, browser, origin, remote) {
   const { owner } = await seed(db, true);
+  await rpc(db,owner,"recall_set_new_limit",{p_limit:20});
   await db.query("update flashcards_private.cards set back=back || ' Trial batch' where owner_id=$1", [owner]);
   await db.query(`insert into flashcards_private.cards(owner_id,kind,front,back)
     select $1,'fact','Review '||i,case when i <= 4 then 'Trial batch' else 'Keeper' end
@@ -363,6 +365,7 @@ export async function checkPairedHabit(origin, remote) {
           const untouched = await db.query("select revision, scheduler_state from flashcards_private.cards where id=$1", [cue]);
           assert.deepEqual(untouched.rows, [{ revision: 0, scheduler_state: null }]);
           await click("Good");
+          await click("Finish");
         }
         await page.getByRole("heading", { name: "Saved." }).waitFor();
       } catch (cause) {

@@ -4,6 +4,7 @@ import { useSiteSession } from '../../shell/session.tsx';
 import { useAppHomeBusy } from '../../shell/app-navigation';
 import { FormattedText } from './FormattedText.tsx';
 
+import type { LearningSummary } from './study-data';
 import { CardCategories } from './CardCategories';
 
 const kinds: Record<string, string> = {
@@ -27,7 +28,7 @@ function timing(card: CatalogCard, cue: CatalogCard | undefined) {
   return card.check_in_available ? 'Check-in ready' : 'Outside scheduled recall';
 }
 
-export function CardBrowser({ api, editCategories = false }: { api: RecallApi; editCategories?: boolean }) {
+export function CardBrowser({ api, editCategories = false, learning }: { api: RecallApi; editCategories?: boolean; learning?: LearningSummary }) {
   const { isCurrent } = useSiteSession();
   const [cards, setCards] = useState<CatalogCard[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -66,8 +67,10 @@ export function CardBrowser({ api, editCategories = false }: { api: RecallApi; e
   const byId = new Map(cards?.map(card => [card.card_id, card]));
   const byCue = new Map(cards?.filter(card => card.cue_card_id).map(card => [card.cue_card_id, card]));
   const text = query.trim().toLowerCase();
+  const rewrite = new Set(learning?.rewrite);
+  const aside = new Set(learning?.aside);
   const matches = cards?.filter(card => (!kind || card.kind === kind)
-    && (!activity || card.active === (activity === 'active'))
+    && (!activity || (activity === 'rewrite' ? rewrite.has(card.card_id) : card.active === (activity === 'active')))
     && [card.front, card.back, kinds[card.kind]].some(field => field?.toLowerCase().includes(text)));
   const selection = (cards ?? []).filter(card => selected.has(card.card_id));
   const toPause = selection.filter(card => card.active);
@@ -115,6 +118,7 @@ export function CardBrowser({ api, editCategories = false }: { api: RecallApi; e
       </select></label>
       <label><span id="catalog-status">Status</span><select aria-labelledby="catalog-status" value={activity} onChange={e => setActivity(e.target.value)}>
         <option value="">All statuses</option><option value="active">Active</option><option value="paused">Paused</option>
+        {learning && <option value="rewrite">Flagged for rewriting</option>}
       </select></label>
     </div>
     <div className="catalog-count">
@@ -145,8 +149,10 @@ export function CardBrowser({ api, editCategories = false }: { api: RecallApi; e
           disabled={busy} checked={selected.has(card.card_id)} onChange={e => choose([card.card_id], e.target.checked)} /></label>}
         <details className="catalog-card">
           <summary><span>{card.front}</span>
-            <small>{kinds[card.kind] ?? card.kind} · {timing(card, cue)}</small>
+            <small>{kinds[card.kind] ?? card.kind} · {card.active && aside.has(card.card_id) ? 'Set aside until tomorrow' : timing(card, cue)}
+              {rewrite.has(card.card_id) && ' · Flagged for rewriting'}</small>
           </summary>
+          {rewrite.has(card.card_id) && <p>Missed on at least three days in the past 30 days.</p>}
           <div className="answer-panel"><FormattedText text={card.back} /></div>
           {partner && <p className="status">Paired {cue ? 'cue' : 'action'} · {partner.front} ({partner.active ? 'active' : 'paused'}). {cue
             ? 'When this action is due, a study set can ask whether the cue happened.'

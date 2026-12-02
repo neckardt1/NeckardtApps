@@ -90,6 +90,8 @@ export default async function practiceHome(worker) {
       await checkBottomAction(page, button("Good"), { right: true });
     }
     await button("Good").click();
+    await page.getByRole("heading", { name: "Saved." }).or(button("Finish")).waitFor();
+    if (await button("Finish").isVisible()) await button("Finish").click();
     await page.getByRole("heading", { name: "Saved." }).waitFor();
     await home.click();
     await (combined ? button("No prompts available") : page.getByText("No cards due right now.")).waitFor();

@@ -5,8 +5,8 @@ import { FormattedText } from './FormattedText.tsx';
 type Drag = { id: number; x: number; y: number; width: number; origin: number; touch?: AbortController; axis?: 'x' | 'y' };
 const isBack = (angle: number) => Math.abs(Math.round(angle / 180) % 2) === 1;
 
-export function ReviewCard({ card, index, count, revealed, disabled, entering, showFace, flipRef }: {
-  card: DueCard; index: number; count: number; revealed: boolean; disabled: boolean;
+export function ReviewCard({ card, index, count, progress, revealed, disabled, entering, showFace, flipRef }: {
+  card: DueCard; index: number; count: number; progress?: string; revealed: boolean; disabled: boolean;
   entering: boolean; showFace: (back: boolean, focus: boolean) => void; flipRef: Ref<() => void>;
 }) {
   const rotor = useRef<HTMLDivElement>(null);
@@ -96,7 +96,7 @@ export function ReviewCard({ card, index, count, revealed, disabled, entering, s
   }
 
   return <div className={'review-card flip-scene' + (slideIn ? ' card-enter' : '')}>
-    <p className="eyebrow">Card {index + 1} of {count}</p>
+    <p className="eyebrow">{progress ?? `Card ${index + 1} of ${count}`}</p>
     <h1 className="prompt">{card.front}</h1>
     <div className="card-surface" onPointerDown={down} onPointerMove={move} onPointerUp={end}
       onPointerCancel={event => end(event, true)} onLostPointerCapture={event => end(event, true)}>

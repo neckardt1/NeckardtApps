@@ -27,4 +27,15 @@ export const cardTools = [
         throw new McpError(ErrorCode.InvalidParams, "Each card needs its own stable ID.");
       return { cards };
     }),
+  dataTool("get_habit_learning", "Get your saved study sets, distinct progress, recall attempts, new-card limit, first-attempt retention and IDs of cards flagged for rewriting or set aside. Use get_cards for the wording of a listed card.",
+    z.strictObject({}), { readOnlyHint: true }),
+  dataTool("set_habit_new_limit", "Set the requested limit on new memory cards per Pacific day. A change applies to new sets. Existing reservations are kept.",
+    z.strictObject({ limit: z.int().min(0).max(100) }), { readOnlyHint: false, destructiveHint: false, idempotentHint: true }),
+  dataTool("review_habit_set", "Inspect the saved memory set with next. In response to the learner’s choice, use ahead with the waiting event, aside with a pending memory event, undo with the last grade event, or finish. Undo restores the previous schedule. The learner reveals and grades cards in Habit Practice.",
+    z.strictObject({ round_id: id, operation: z.enum(["next","ahead","aside","undo","finish"]), event_id: id.optional() }),
+    { readOnlyHint: false, destructiveHint: true, idempotentHint: true }, args => {
+      if ((args.operation === "next" || args.operation === "finish") !== (args.event_id === undefined))
+        throw new McpError(ErrorCode.InvalidParams, "Supply the event ID for ahead, aside or undo.");
+      return args;
+    }),
 ];

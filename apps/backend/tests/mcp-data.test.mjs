@@ -83,6 +83,8 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     return (await tx.query("select public.neckardt_mcp_data($1,$2,$3,$4,$5,$6) as data",
       [client,actor,operation,JSON.stringify(args),session,receipts])).rows[0].data;
   });
+  const learningTools = ["get_habit_learning","set_habit_new_limit","review_habit_set"];
+  const suiteTools = [...all.slice(0,2),...learningTools,...all.slice(2),"upload_private_site"];
   const handler = createHandler(origin, keys, undefined, dataRpc);
   async function rpc(bearer, method, params) {
     const res = await handler(new Request(origin+"/functions/v1/neckardt-apps-mcp", {method:"POST",
@@ -193,7 +195,7 @@ test("signed suite MCP requests use the registered tools and isolated app data",
   await t.test("Connect approves only the displayed apps for the exchanged code and isolates both accounts", async () => {
     const users = [randomUUID(),randomUUID()];
     await db.query("insert into auth.users(id) values ($1),($2)",users);
-    assert.deepEqual(await list(await token(muse,a,existingSession)),["get_habit_practice_link","get_cards","create_cards"]);
+    assert.deepEqual(await list(await token(muse,a,existingSession)),["get_habit_practice_link","get_cards","create_cards",...learningTools]);
     const receipts = (await db.query("select receipt from neckardt_mcp.session_apps where session_id=$1",[existingSession])).rows;
     assert.equal(receipts[0].receipt,existingReceipt);
     const accounts = [];
@@ -230,9 +232,9 @@ test("signed suite MCP requests use the registered tools and isolated app data",
       const narrow = await token(client,user,otherSession,undefined,undefined,otherRequest);
       assert.deepEqual(await list(narrow),["get_habit_practice_link"]);
       const bearer = await token(client,user,session,undefined,undefined,request);
-      assert.deepEqual(await list(await token(client,user,session,undefined,"token_refresh")),["get_habit_practice_link",...all,"upload_private_site"]);
+      assert.deepEqual(await list(await token(client,user,session,undefined,"token_refresh")),["get_habit_practice_link",...suiteTools]);
       assert.deepEqual(await list(narrow),["get_habit_practice_link"]);
-      assert.deepEqual(await list(bearer),["get_habit_practice_link",...all,"upload_private_site"]);
+      assert.deepEqual(await list(bearer),["get_habit_practice_link",...suiteTools]);
       const {lists} = await ok(bearer,"list_tasks");
       assert.deepEqual(lists.map(l=>l.kind),["private"]);
       const created = await ok(bearer,"create_task",{list_id:lists[0].id,request_id:randomUUID(),fields});
@@ -244,6 +246,34 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     }
     const [first,second] = accounts;
     const [owner,viewer] = users;
+    const baseline = await ok(first.bearer,"get_habit_learning",{});
+    assert.deepEqual(baseline.learning.rewrite,[]);
+    assert.deepEqual(baseline.learning.aside,[]);
+    assert.deepEqual(await ok(first.bearer,"set_habit_new_limit",{limit:2}),{daily_limit:2});
+    assert.equal((await ok(second.bearer,"get_habit_learning",{})).learning.daily_limit,5);
+    const roundId=randomUUID();
+    await first.manage("select public.recall_start_study_set($1,$2,1,false)",[owner,roundId]);
+    const actionSet=randomUUID();
+    await db.query("insert into flashcards_private.practice_rounds(owner_id,round_id,independent) values($1,$2,true)",[owner,actionSet]);
+    for (const [id,position] of [[roundId,1],[actionSet,0]]) {
+      await db.query(`insert into flashcards_private.round_items(owner_id,round_id,"position",item_kind,card_id,revision,front,opportunity_id,paired_action)
+        values($1,$2,$3,'action',$4,0,'Private check-in',$5,false)`,[owner,id,position,randomUUID(),randomUUID()]);
+    }
+    const summary=await ok(first.bearer,"get_habit_learning",{});
+    assert.deepEqual(summary.rounds.map(r=>[r.id,r.total]),[[roundId,1]]);
+    await denied(first.bearer,"review_habit_set",{round_id:actionSet,operation:"next"});
+    const inspect={round_id:roundId,operation:"next"};
+    const memory=await ok(first.bearer,"review_habit_set",inspect);
+    assert.deepEqual(memory.items.map(item=>item.card_id),[first.card.id]);
+    assert.ok(memory.items.every(item=>!('position' in item)));
+    const aside={...inspect,operation:"aside",event_id:memory.items[0].event_id};
+    await denied(second.bearer,"review_habit_set",aside);
+    await ok(first.bearer,"review_habit_set",aside);
+    assert.deepEqual((await ok(first.bearer,"get_habit_learning",{})).learning.aside,[first.card.id]);
+    assert.deepEqual((await ok(second.bearer,"get_habit_learning",{})).learning.aside,[]);
+    await ok(first.bearer,"review_habit_set",{...inspect,operation:"finish"});
+    await denied(wa,"set_habit_new_limit",{limit:0});
+    await denied(rb,"get_habit_learning",{});
     const upload = {slug:"garden",title:"Garden",html:"Private home",
       pages:[{path:"beds/herbs",title:"Herbs",html:"Private herbs"}]};
     const claims = decodeJwt(first.bearer);
@@ -296,6 +326,12 @@ test("signed suite MCP requests use the registered tools and isolated app data",
     await db.query("delete from neckardt_mcp.account_apps where owner_id is null and client_id=$1 and app='tasks'",[muse]);
     await denied(first.bearer,"list_tasks",{});
     assert.equal((await ok(second.bearer,"list_tasks")).lists[0].id,second.list);
+    // A live token loses these operations as soon as its app grant is withdrawn.
+    await db.query("delete from neckardt_mcp.session_apps where owner_id=$1 and client_id=$2 and app='habit_cards'",[owner,muse]);
+    await denied(first.bearer,"get_habit_learning",{});
+    await denied(first.bearer,"set_habit_new_limit",{limit:9});
+    await denied(first.bearer,"review_habit_set",inspect);
+    assert.equal((await ok(second.bearer,"get_habit_learning",{})).learning.daily_limit,5);
   });
 
   await t.test("approved batches are atomic, exact, retryable and visible only to their owner", async () => {

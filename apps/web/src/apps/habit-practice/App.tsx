@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { grades, type Grade } from './review-session.ts';
-import { RecallApiError, type ActionEvent, type RecallApi } from './recall-api.ts';
-import { allAnswered, currentKey, makeDurableSession, verified, type DurableSession, type Round } from './durable-session.ts';
+import { RecallApiError, type ActionEvent, type LearningChoice, type RecallApi } from './recall-api.ts';
+import { allAnswered, currentKey, recallProgress, makeDurableSession, verified, type DurableSession, type Round } from './durable-session.ts';
 import { useSiteSession } from '../../shell/session.tsx';
 import { ReviewCard } from './ReviewCard.tsx';
 import { RatingButtons } from './RatingButtons.tsx';
@@ -149,7 +149,7 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
       focusNext.current = focus;
       await operation(state.store, state);
       if (isCurrent(state)) flush(state);
-    } catch { if (isCurrent(state)) setMessage('Could not safely save this step. It has not been discarded. Try again.'); }
+    } catch (error) { if (isCurrent(state)) report(error, 'Could not confirm this step. Refresh the set and try again.'); }
     finally { if (isCurrent(state)) setBusy(false); }
   }
   async function leaveSet(exit: () => void | Promise<void>) {
@@ -170,7 +170,7 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
     focusNext.current = focus;
     // The store serializes face writes under its round lock. Input can keep
     // turning the card while an earlier face is still being persisted.
-    void state.store.reveal(round.id, card.card_id, back).then(() => {
+    void state.store.reveal(round.id, currentKey(round)!, back).then(() => {
       if (isCurrent(state)) flush(state);
     }).catch(() => {
       if (isCurrent(state)) setMessage('Could not save the card face on this device. Try again.');
@@ -181,6 +181,9 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
   function rate(grade: Grade) {
     const id = round && currentKey(round);
     if (round && id && !faceRequest) void mutate(store => store.rate(round.id, id, grade));
+  }
+  function learn(choice: LearningChoice, event?: string) {
+    if (round) void mutate(store => store.chooseLearning(round.id, choice, event));
   }
   function answer(outcome: ActionEvent['outcome']) {
     const id = round && currentKey(round);
@@ -216,6 +219,12 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
   const actionCount = round?.summary?.actions ?? round?.opportunityIndex ?? 0;
   const superseded = round?.summary?.superseded ?? 0;
   const otherDevice = round?.saves.some(save => save.status === 'superseded');
+  const learning = round?.learning;
+  const progress = learning && round ? recallProgress(round) : null;
+  const repeatCount = learning?.repeats ?? 0;
+  const progressText = progress && `${progress.distinct} of ${progress.total} ${progress.total === 1 ? 'card' : 'cards'} studied · ${progress.attempts} ${progress.attempts === 1 ? 'attempt' : 'attempts'}`;
+  const controlsReady = !!round && verified(round) && !round.refreshLearning && !busy && !faceRequest;
+  const checkpoint = !!(round && learning && allAnswered(round) && verified(round) && !round.refreshLearning);
   const showReview = !!round && hasWork && !round.finished;
   const cardKey = showReview && !opportunity && card ? `${owner}.${round.id}.${card.card_id}.${card.revision}` : null;
   const savingFace = !!faceRequest && faceRequest.key === cardKey;
@@ -245,7 +254,7 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
             {onEndSet && !round?.finished && <button className="text-button" disabled={busy || savingFace} onClick={() => void leaveSet(onEndSet)}>End this set</button>}</div>}
           {round?.finished ? <div className="saved-screen">
             <h1>Saved.</h1>
-            <p>{actionCount} {actionCount === 1 ? 'habit check' : 'habit checks'} · {reviewedCount} {reviewedCount === 1 ? 'card reviewed' : 'cards reviewed'}</p>
+            <p>{actionCount} {actionCount === 1 ? 'habit check' : 'habit checks'} · {progressText ?? `${reviewedCount} ${reviewedCount === 1 ? 'card reviewed' : 'cards reviewed'}`}</p>
             <p className="muted">{superseded ? `${superseded} ${superseded === 1 ? 'item was' : 'items were'} superseded before completion.` : 'Every response has been saved.'}</p>
           </div> : showReview ? <>
             {opportunity ? <div className="review-card">
@@ -253,7 +262,12 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
               <h1 className="prompt">{opportunity.prompt}</h1>
             </div> : card ? <ReviewCard key={cardKey} flipRef={flipCard} card={card}
               index={round.cardIndex} count={round.cards.length} entering={entering}
-              revealed={revealed} disabled={busy} showFace={showFace} /> : <div className="today-card">
+              progress={progressText ? progressText + (repeatCount ? ` · ${repeatCount} ${repeatCount === 1 ? 'repeat' : 'repeats'} remaining` : '') : undefined}
+              revealed={revealed} disabled={busy} showFace={showFace} /> : checkpoint ? <div className="today-card">
+              <h1>{learning?.waiting ? 'One more review?' : 'Ready to finish'}</h1>
+              {progressText && <p>{progressText}</p>}
+              {learning?.waiting && <p>{repeatCount === 1 ? 'One short step remains.' : `${repeatCount} short steps remain.`} You can study again now or finish this set.</p>}
+            </div> : <div className="today-card">
               <h1>Saving your round…</h1>
               <p>Your responses are kept on this device until saving completes.</p>
             </div>}
@@ -266,6 +280,7 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
           {message && <p className="status error">{message}</p>}
           {saveStatus && <p className="status">{saveStatus}</p>}
           {(failed > 0 || (message && (pending > 0 || (showReview && allAnswered(round))))) && <button className="text-button" disabled={busy} onClick={() => void mutate(store => store.retry(), false)}>Retry save</button>}
+          {message && studySet && <button className="text-button" disabled={busy} onClick={() => void mutate(store => store.syncRound(), false)}>Refresh set</button>}
           {otherDevice && <p className="status">Another saved result took precedence over an answer on this device.</p>}
           {conflict > 0 && <p className="status">The unsaved response is preserved. Do not clear browser data.</p>}
           {round?.server && conflict > 0 && <button className="text-button" disabled={busy} onClick={() => void mutate(store => store.syncRound(), false)}>Check saved answers</button>}
@@ -287,12 +302,19 @@ export function App({ api, onPreviewNext, onGuideExit, onHabitsHome, onSkipToday
           </div> : card ? <RatingButtons
             key={cardKey} cardId={card.card_id} revision={card.revision}
             preview={api.preview} savingFace={savingFace} revealed={revealed} flip={() => flipCard.current?.()} disabled={busy} rate={rate} />
-            : null
+            : checkpoint ? <div className="choices">
+              {learning?.waiting && <button className="secondary" disabled={!controlsReady} onClick={() => learn('ahead', learning.waiting!)}>Review now</button>}
+              <button className="primary" disabled={!controlsReady} onClick={() => learn('finish')}>Finish</button>
+            </div> : null
             : <button className="secondary" disabled={busy || loading} onClick={() => {
               if (runtime.current?.fallback) setLegacyScope(null);
               else if (runtime.current) void load(runtime.current);
             }}>Check again</button>}
         </div>
+        {showReview && learning && !opportunity && <div className="study-review-links">
+          {card && <button className="text-button" disabled={!controlsReady} onClick={() => learn('aside', card.event_id)}>Set aside until tomorrow</button>}
+          {learning.undo && <button className="text-button" disabled={!controlsReady} onClick={() => learn('undo', learning.undo!)}>Undo last grade</button>}
+        </div>}
         {onHabitsHome && onSkipToday && <footer className="guide-footer" aria-label="Daily plan"><div>
           <span>Step 2 of 2</span><button type="button" disabled={busy || savingFace} onClick={onHabitsHome}>Habits home</button>
           <button type="button" disabled={busy || savingFace} onClick={() => void leaveSet(onSkipToday)}>Skip for today</button>
