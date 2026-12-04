@@ -5,13 +5,7 @@ import { apps } from "./apps.ts";
 type AppId = (typeof apps)[number]["id"];
 
 const artwork: Record<AppId, ReactNode> = {
-  recall: <>
-    <rect x="9" y="11" width="23" height="29" rx="4" transform="rotate(-12 20 25)" fill="#b5dec3" />
-    <rect x="15" y="8" width="24" height="29" rx="4" fill="#fff9df" />
-    <path d="M26 29v-5" stroke="#21735d" strokeWidth="2.3" strokeLinecap="round" />
-    <path d="M26 25c-5 0-7-3-7-7 5 0 8 3 7 7Z" fill="#70a657" />
-    <path d="M26 25c0-6 3-10 9-11 0 6-3 10-9 11Z" fill="#287e60" />
-  </>,
+  recall: null,
   sites: <>
     <rect x="6" y="9" width="36" height="29" rx="5" fill="#f4f4ff" />
     <path d="M6 17h36" stroke="#a7b8eb" strokeWidth="2" />
@@ -30,7 +24,7 @@ const artwork: Record<AppId, ReactNode> = {
 
 export function AppTileIcon({ id }: { id: AppId }) {
   return <span className={`app-tile-icon ${id}`} aria-hidden="true">
-    <svg viewBox="0 0 48 48">{artwork[id]}</svg>
+    {artwork[id] && <svg viewBox="0 0 48 48">{artwork[id]}</svg>}
   </span>;
 }
 

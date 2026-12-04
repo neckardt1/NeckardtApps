@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 48 48">
+  <title>Habits</title>
+  <defs>
+    <linearGradient id="tile" x1="22%" y1="-10%" x2="78%" y2="110%">
+      <stop stop-color="#55a88f"/>
+      <stop offset="1" stop-color="#176552"/>
+    </linearGradient>
+  </defs>
+  <rect width="48" height="48" fill="url(#tile)"/>
+  <g transform="translate(2.88 2.88) scale(.88)">
+    <rect x="9" y="11" width="23" height="29" rx="4" transform="rotate(-12 20 25)" fill="#b5dec3" />
+    <rect x="15" y="8" width="24" height="29" rx="4" fill="#fff9df" />
+    <path d="M26 29v-5" stroke="#21735d" stroke-width="2.3" stroke-linecap="round" />
+    <path d="M26 25c-5 0-7-3-7-7 5 0 8 3 7 7Z" fill="#70a657" />
+    <path d="M26 25c0-6 3-10 9-11 0 6-3 10-9 11Z" fill="#287e60" />
+  </g>
+</svg>

@@ -103,12 +103,12 @@ test("Pages serves one routed app and a separate OAuth consent document at both 
     const done = run(out, fixture);
     assert.equal(done.status, 0, done.stderr);
     await assertOwnerValuesAbsent(out, [primaryOwnerId, legacyCanaryId, expectedDigest(legacyCanaryId)]);
-    assert.deepEqual((await readdir(out)).sort(), ["404.html", "assets", "index.html", "oauth"]);
+    assert.deepEqual((await readdir(out)).sort(), ["404.html", "assets", "index.html", "oauth", "recall"]);
     assert.deepEqual(await readdir(join(out, "oauth")), ["consent"]);
     assert.deepEqual(await readdir(join(out, "oauth", "consent")), ["index.html"]);
     const assets = await readdir(join(out, "assets"));
     assert(assets.length >= 4);
-    assert(assets.every(name => /^[\w-]+\.(?:js|css)$/.test(name)));
+    assert(assets.every(name => /^(?:[\w-]+\.(?:js|css)|habits-180-[\w-]+\.png)$/.test(name)));
     const entries = new Set(), pages = [];
     let origin;
     ({ files, origin } = await servePages(out));
@@ -128,13 +128,25 @@ test("Pages serves one routed app and a separate OAuth consent document at both 
       skip: !process.env.CHROME_BIN && !process.env.GITHUB_ACTIONS
     }, () => checkAutomaticRounds(origin, fixture.NECKARDT_APPS_SUPABASE_URL));
     for (const base of ["/", "/NeckardtApps/"]) {
-      for (const path of ["", "index.html", "oauth/consent/", "oauth/consent/index.html"]) {
+      for (const path of ["", "index.html", "recall/", "recall/index.html", "oauth/consent/", "oauth/consent/index.html"]) {
         const kind = path.startsWith("oauth/") ? "consent" : "apps";
         const query = kind === "consent" ? "?authorization_id=t6iubjdnqfkp4d4odxwleypuhprekmuh" : "";
         const url = new URL(base + path + query, origin);
         const response = await fetch(url);
         assert.equal(response.status, 200, url.href);
         const html = await response.text();
+        const icon = html.match(/<link rel="apple-touch-icon" sizes="180x180" href="([^"]+)">/);
+        if (path.startsWith("recall/")) {
+          assert(icon, "Safari can discover the icon before the app starts");
+          const png = await fetch(new URL(icon[1], url));
+          assert.equal(png.status, 200);
+          const bytes = Buffer.from(await png.arrayBuffer());
+          assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a");
+          assert.equal(bytes.readUInt32BE(16), 180);
+          assert.equal(bytes.readUInt32BE(20), 180);
+        } else {
+          assert.equal(icon, null);
+        }
         const entry = html.match(/<script[^>]+src="[^"]*assets\/([\w-]+\.js)"/)?.[1];
         assert(entry);
         entries.add(entry);
@@ -160,14 +172,16 @@ test("Pages serves one routed app and a separate OAuth consent document at both 
           for (const expected of ["recall_due", "recall-grade", "recall_record_action", "recall.round.v2.", "recall.live.v1."]) {
             assert(js.includes(expected), `Habit Practice graph must include ${expected}`);
           }
-          const href = html.match(/href="([^"]+recall\/)"/)?.[1];
-          assert(href);
-          assert.equal(new URL(href, url).pathname, base + "recall/");
+          if (!path.startsWith("recall/")) {
+            const href = html.match(/href="([^"]+recall\/)"/)?.[1];
+            assert(href);
+            assert.equal(new URL(href, url).pathname, base + "recall/");
+          }
         }
       }
 
       // A real Pages miss returns the custom 404 body, not a server-side rewrite.
-      for (const path of ["recall", "recall/", "recall/index.html"]) {
+      for (const path of ["recall", "tasks/", "tasks/index.html"]) {
         const url = new URL(base + path + "?q=a%2Bb&q=x%26y#fragment%23with-hash", origin);
         const response = await fetch(url);
         assert.equal(response.status, 404);
