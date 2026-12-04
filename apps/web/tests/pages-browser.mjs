@@ -10,10 +10,19 @@ export async function checkBrowserRoutes(origin) {
     await page.route("**/*", route => new URL(route.request().url()).origin === origin
       ? route.continue() : route.abort());
     const practice = page.getByRole("heading", { name: "Habit Practice", exact: true });
+    const touchIcon = page.locator('head link[rel="apple-touch-icon"]');
     const checkPractice = async url => {
       await practice.waitFor();
       assert.equal(page.url(), url);
       assert.equal(await page.title(), "Habit Practice");
+      assert.equal(await touchIcon.count(), 1);
+      const [width, height] = await touchIcon.evaluate(async link => {
+        const icon = new Image();
+        icon.src = link.href;
+        await icon.decode();
+        return [icon.naturalWidth, icon.naturalHeight];
+      });
+      assert.deepEqual([width, height], [180, 180]);
     };
     const documents = [];
     page.on("request", request => {
@@ -31,6 +40,7 @@ export async function checkBrowserRoutes(origin) {
       await page.getByRole("link", { name: "Home", exact: true }).click();
       await page.getByRole("heading", { name: "Home" }).waitFor();
       assert.equal(page.url(), root);
+      assert.equal(await touchIcon.count(), 0);
       await page.goBack();
       await checkPractice(deep);
       assert.equal(documents.length, before, "In-app navigation keeps the same document");

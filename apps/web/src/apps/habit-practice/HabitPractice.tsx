@@ -8,6 +8,7 @@ import { StudyDesk, type DailyExits } from "./StudyDesk";
 import { PracticeDeck } from "./PracticeDeck.tsx";
 import { usePracticeToday } from "./practice-today";
 import { makeRecallApi, type RecallApi } from "./recall-api.ts";
+import touchIcon from "./habits-180.png?no-inline";
 import "./styles.css";
 
 let api: RecallApi | null = null;
@@ -37,7 +38,16 @@ export default function HabitPractice() {
   const { status, user } = useSiteSession();
   useEffect(() => {
     document.title = "Habit Practice";
-    return () => { document.title = "Apps"; };
+    // Take ownership of the static entry's link, or add it on in-app navigation.
+    const icon = document.head.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]') ?? document.createElement("link");
+    icon.rel = "apple-touch-icon";
+    icon.sizes.value = "180x180";
+    icon.href = touchIcon;
+    document.head.append(icon);
+    return () => {
+      icon.remove();
+      document.title = "Apps";
+    };
   }, []);
   if (status === "signed-in" && user && guide.requestedDay !== null) {
     if (guide.requestedDay !== guide.day || !guide.planned) return <Navigate to="/" replace />;

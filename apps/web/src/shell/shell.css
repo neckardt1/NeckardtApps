@@ -63,7 +63,7 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: .6; }
 .app-tile:hover, .all-apps-link:hover { background: var(--sage); }
 .app-tile-icon { display: grid; place-items: center; width: 3.5rem; max-width: 100%; aspect-ratio: 1; border-radius: 25%; box-shadow: inset 0 0 0 1px #ffffff26, 0 2px 4px #111a1d20; }
 .app-tile-icon svg { width: 88%; height: 88%; }
-.app-tile-icon.recall { background: linear-gradient(155deg, #55a88f, #176552); }
+.app-tile-icon.recall { background: url("../apps/habit-practice/habits.svg") center / cover; }
 .app-tile-icon.sites { background: linear-gradient(155deg, #929bd9, #455c9d); }
 .app-tile-icon.tasks { background: linear-gradient(155deg, #f3a375, #bb593d); }
 .all-apps-link { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; padding: .55rem .65rem; border-top: 1px solid var(--line); color: var(--green); font-size: .875rem; font-weight: 550; text-decoration: none; }
