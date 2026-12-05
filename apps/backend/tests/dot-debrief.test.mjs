@@ -157,6 +157,10 @@ test("only an authorized round delivers the requested detail level, once", async
       await card(paired, "habit-action", "Take a walk", recall);
       await card(skipped, "habit-action", "Skipped habit");
       await card(retired, "fact", "Retired during round");
+      // The paired check-in is available from a previous cue grade.
+      await query(`select * from public.recall_commit_answer($1,$2,$3,0,'miss',
+        $4::timestamptz - interval '1 minute',$4,'{}','{}','test','{}')`,
+        [owner,randomUUID(),recall,originalDue]);
       for (const [id, prompt] of [[paired,"Did you walk?"], [skipped,"Did you practice?"]])
         await query(`insert into flashcards_private.action_opportunities
           (owner_id,card_id,prompt,cue,available_at) values ($1,$2,$3,'After lunch',now()-interval '1 hour')`,
@@ -180,9 +184,9 @@ test("only an authorized round delivers the requested detail level, once", async
         [row(skipped).event_id,row(skipped).opportunity_id,skipped,at]);
       await service();
       for (const [id, grade] of [[recall,"hard"], [paired,"medium"]]) {
-        await query(`select * from public.recall_commit_answer($1,$2,$3,0,$4,$5,$6,
-          '{}'::jsonb,'{}'::jsonb,'test','{}'::jsonb,$7)`,
-          [owner,row(id).event_id,id,grade,at,nextDue,row(id).opportunity_id]);
+        await query(`select * from public.recall_commit_answer($1,$2,$3,$4,$5,$6,$7,
+          '{}'::jsonb,'{}'::jsonb,'test','{}'::jsonb,$8)`,
+          [owner,row(id).event_id,id,row(id).revision,grade,at,nextDue,row(id).opportunity_id]);
       }
       await admin();
       await query("update flashcards_private.cards set active=false where id=$1", [retired]);

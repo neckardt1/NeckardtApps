@@ -20,9 +20,10 @@ The deck administrator links the action's `cue_card_id` to its owner's cue card.
 copies known card kinds from the optional import archive. Confirm the pair before linking imported
 cards. Card text alone does not identify which two cards belong together.
 
-A due, active pair can appear in a set without a logged occasion. The set uses a logged occasion first.
-Otherwise it asks about today, at most once per Seattle day after an answer. Opening the library only previews
-the question. Starting a set reserves it, and **No opportunity** leaves the FSRS schedule intact.
+A paired check-in unlocks at the next Seattle midnight after you first grade its cue, including **Again**.
+Once both cards are active and the action is due, the set uses a logged occasion if one is available.
+Otherwise it asks about today, at most once per Seattle day after an answer. Opening the library only
+previews the question. Starting a set reserves it, and **No opportunity** leaves the FSRS schedule intact.
 
 Explicit occasions still use one UUID per real occurrence. When annotating an occurrence already answered
 in a scheduled check-in, reuse its opportunity ID. Reuse that same ID on retry.

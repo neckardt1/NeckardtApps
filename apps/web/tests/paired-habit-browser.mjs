@@ -69,8 +69,14 @@ async function seed(db, cueDue, logged = true) {
   const owner = randomUUID(), cue = randomUUID(), action = randomUUID();
   await db.query("insert into auth.users values($1)", [owner]);
   await db.query(`insert into flashcards_private.cards (owner_id,id,kind,front,back,due_at)
-    values ($1,$2,'habit-recall','What follows the cue?','Practice the habit.',
-      now() + case when $3::boolean then interval '-1 day' else interval '1 day' end)`, [owner, cue, cueDue]);
+    values ($1,$2,'habit-recall','What follows the cue?','Practice the habit.',now()-interval '3 days')`, [owner, cue]);
+  const grade = await fixtureGrader(db,owner,"fixture")(new Request("https://fixture.invalid/recall-grade", {
+    method: "POST", headers: { authorization: "Bearer fixture" }, body: JSON.stringify({
+      card_id: cue, revision: 0, review_id: randomUUID(), grade: cueDue ? "miss" : "easy",
+      reviewed_at: new Date(Date.now() - 2 * 86400000).toISOString()
+    })
+  }));
+  assert.equal(grade.status, 200, await grade.text());
   await db.query(`insert into flashcards_private.cards (owner_id,id,kind,cue_card_id,front,back,due_at)
     values ($1,$2,'habit-action',$3,'Did it happen?','Check the occasion.',now()-interval '1 day')`,
       [owner, action, cue]);
@@ -331,8 +337,11 @@ export async function checkPairedHabit(origin, remote) {
     await checkDeckControls(db, browser, origin, remote);
     for (const outcome of ["Yes", "No", "No opportunity"]) {
       const checkRetry = outcome === "Yes";
-      const { owner, cue, action } = await seed(db, checkRetry, false);
+      const { owner, cue, action } = await seed(db, false, false);
+      const newRecall = randomUUID();
       if (checkRetry) {
+        await db.query(`insert into flashcards_private.cards(owner_id,id,front,back)
+          values($1,$2,'New recall','Fixture answer')`, [owner, newRecall]);
         await db.query("select public.habit_notify_subscribe_automatic($1)", [{
           owner_id: owner, id: "fixture-sub", url: "https://example.invalid/callback",
           secret: "fixture-only", expires_at: new Date(Date.now() + 600000).toISOString()
@@ -360,9 +369,10 @@ export async function checkPairedHabit(origin, remote) {
         if (checkRetry) {
           await click("Retry save");
           const beforeCue = await db.query("select revision from flashcards_private.cards where id=$1", [cue]);
-          assert.equal(beforeCue.rows[0].revision, 0, "doing the action must not grade recall of the cue");
+          assert.equal(beforeCue.rows[0].revision, 1, "doing the action must not grade recall of the cue");
+          await page.getByRole("heading", { name: "New recall" }).waitFor();
           await checkNewCardIntervals(page);
-          const untouched = await db.query("select revision, scheduler_state from flashcards_private.cards where id=$1", [cue]);
+          const untouched = await db.query("select revision, scheduler_state from flashcards_private.cards where id=$1", [newRecall]);
           assert.deepEqual(untouched.rows, [{ revision: 0, scheduler_state: null }]);
           await click("Good");
           await click("Finish");
@@ -373,7 +383,7 @@ export async function checkPairedHabit(origin, remote) {
       }
       await context.close();
       if (checkRetry) {
-        const { rows: [review] } = await db.query("select reviewed_at, next_due_at from flashcards_private.reviews where card_id=$1", [cue]);
+        const { rows: [review] } = await db.query("select reviewed_at, next_due_at from flashcards_private.reviews where card_id=$1", [newRecall]);
         assert.equal(review.next_due_at - review.reviewed_at, 10 * 60000, "Good matches the displayed 10-minute interval");
         assert.equal(fault.actionAttempts.length, 2);
         assert.equal(fault.actionAttempts[0], fault.actionAttempts[1]);
